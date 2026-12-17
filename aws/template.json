@@ -8,11 +8,6 @@
       "AllowedPattern": "^[a-z][a-z0-9_]{0,62}$",
       "Description": "Glue database for Raw. Tenant databases are named <DatabaseName>_<tenant>. Use a different name for each stack in an account."
     },
-    "AlertEmail": {
-      "Type": "String",
-      "Default": "",
-      "Description": "Optional address for failure alerts. AWS emails it a link to confirm the subscription."
-    },
     "AlertWebhookUrl": {
       "Type": "String",
       "Default": "",
@@ -22,18 +17,6 @@
     }
   },
   "Conditions": {
-    "HasAlertEmail": {
-      "Fn::Not": [
-        {
-          "Fn::Equals": [
-            {
-              "Ref": "AlertEmail"
-            },
-            ""
-          ]
-        }
-      ]
-    },
     "HasAlertWebhook": {
       "Fn::Not": [
         {
@@ -200,19 +183,6 @@
     },
     "Alerts": {
       "Type": "AWS::SNS::Topic"
-    },
-    "AlertEmailSubscription": {
-      "Type": "AWS::SNS::Subscription",
-      "Condition": "HasAlertEmail",
-      "Properties": {
-        "TopicArn": {
-          "Ref": "Alerts"
-        },
-        "Protocol": "email",
-        "Endpoint": {
-          "Ref": "AlertEmail"
-        }
-      }
     },
     "AlertWebhookSubscription": {
       "Type": "AWS::SNS::Subscription",

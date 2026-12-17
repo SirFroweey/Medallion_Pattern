@@ -4,11 +4,11 @@ A small Docker Compose project that reads joined SQL rows or equivalent rows fro
 
 ## Run directly
 
-From the project directory:
+Copy `.env.example` to `.env` and choose a login for the local PostgreSQL container. Git ignores `.env`. Then, from the project directory:
 
 ```sh
 docker compose run --build --rm pipeline --tenant demo
-docker compose exec postgres psql -U demo -d demo -c 'SELECT tenant_id, customer_id, order_count, total_spent FROM gold.customer_summary ORDER BY tenant_id, customer_id;'
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d demo -c "SELECT tenant_id, customer_id, order_count, total_spent FROM gold.customer_summary ORDER BY tenant_id, customer_id;"'
 ```
 
 The seed should produce two customers. Customer 1 has two distinct orders totaling 4,000 cents. Customer 2 has no orders and a zero total. The demo source declares complete snapshots. Rerunning it merges Gold and removes missing rows in one transaction.

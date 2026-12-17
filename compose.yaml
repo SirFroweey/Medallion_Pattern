@@ -1,20 +1,20 @@
 x-pipeline-environment: &pipeline-environment
   SOURCE_API_GATEWAY_URL: http://source-api:8000
-  DEMO_SOURCE_DB_DSN: ${DEMO_SOURCE_DB_DSN:-postgresql://demo:demo@postgres:5432/demo}
-  DEMO_GOLD_DB_DSN: ${DEMO_GOLD_DB_DSN:-postgresql://demo:demo@postgres:5432/demo}
+  DEMO_SOURCE_DB_DSN: ${DEMO_SOURCE_DB_DSN:-postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/demo}
+  DEMO_GOLD_DB_DSN: ${DEMO_GOLD_DB_DSN:-postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/demo}
 
 services:
   postgres:
     image: postgres:17
     environment:
-      POSTGRES_USER: demo
-      POSTGRES_PASSWORD: demo
+      POSTGRES_USER: ${POSTGRES_USER:?Copy .env.example to .env and set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Copy .env.example to .env and set POSTGRES_PASSWORD}
       POSTGRES_DB: demo
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./tenants/demo/sql/seed.sql:/docker-entrypoint-initdb.d/01-seed.sql:ro
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "demo", "-d", "demo"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-d", "demo"]
       interval: 2s
       timeout: 3s
       retries: 20

@@ -9,11 +9,11 @@ See [architecture.md](../architecture.md) for the design and trade-offs.
 
 ## Set up
 
-1. Deploy `aws/template.json` as a CloudFormation stack, in the console or with the AWS CLI. `AlertEmail` and `AlertWebhookUrl` are optional; see [Failure alerts](#failure-alerts).
+1. Deploy `aws/template.json` as a CloudFormation stack, in the console or with the AWS CLI. To page on-call through incident.io, also set `AlertWebhookUrl`; see [Failure alerts](#failure-alerts).
 
    ```sh
    aws cloudformation deploy --stack-name customer-orders --template-file aws/template.json \
-     --capabilities CAPABILITY_IAM --parameter-overrides AlertEmail=you@example.com
+     --capabilities CAPABILITY_IAM
    aws cloudformation describe-stacks --stack-name customer-orders --query "Stacks[0].Outputs"
    ```
 
@@ -22,7 +22,7 @@ See [architecture.md](../architecture.md) for the design and trade-offs.
    - a Glue database (`DatabaseName`, by default `customer_orders_lake`) with the `raw_rows` table,
    - an Athena engine v3 workgroup with a 100 MiB per-query scan cutoff,
    - an IAM policy with the permissions the pipeline needs, limited to these resources,
-   - an SNS topic for failure alerts. AWS emails `AlertEmail` a link that must be clicked before alerts arrive.
+   - an SNS topic for failure alerts.
 
    dbt creates the Bronze and Silver tables itself, in one Glue database per tenant named `<AthenaDatabase>_<tenant>`.
 2. Copy `aws/tenants/aws_demo/config.json` to `tenants/aws_demo/config.json`, and fill in the stack outputs under `aws`. `aws.assetPipeline` turns on the lakehouse DAGs:
