@@ -1,0 +1,8 @@
+snapshots:
+  - name: silver_customer_history
+    relation: ref('silver_customers')
+    config:
+      tags: [silver]
+      strategy: check
+      unique_key: [object_id, customer_id]
+      check_cols: [name, email, address, total_spent, order_count, _deleted]

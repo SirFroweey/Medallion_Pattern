@@ -1,0 +1,34 @@
+[
+  {
+    "customer_id": 1,
+    "name": "Alex Rivera",
+    "email": "alex@example.com",
+    "address": "10 Pine St",
+    "order_id": 101,
+    "amount": 2500
+  },
+  {
+    "customer_id": 1,
+    "name": "Alex Rivera",
+    "email": "alex@example.com",
+    "address": "10 Pine St",
+    "order_id": 101,
+    "amount": 2500
+  },
+  {
+    "customer_id": 1,
+    "name": "Alex Rivera",
+    "email": "alex@example.com",
+    "address": "10 Pine St",
+    "order_id": 102,
+    "amount": 1500
+  },
+  {
+    "customer_id": 2,
+    "name": "Sam Lee",
+    "email": "sam@example.com",
+    "address": "20 Oak St",
+    "order_id": null,
+    "amount": null
+  }
+]

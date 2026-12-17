@@ -1,0 +1,7 @@
+snapshots:
+  - name: customer_history
+    relation: ref('staged_customers')
+    config:
+      strategy: check
+      unique_key: customer_id
+      check_cols: [name, email, address]

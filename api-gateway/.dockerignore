@@ -1,0 +1,10 @@
+*
+!app.py
+!adapters.py
+!pagination.py
+!snapshot_store.py
+!dummyjson_adapter.py
+!providers.json
+!integrations/
+!integrations/*.json
+!demo_rows.json

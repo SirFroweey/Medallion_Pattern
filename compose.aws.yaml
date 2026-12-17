@@ -1,0 +1,18 @@
+x-aws-environment: &aws-environment
+  AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+  AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+
+services:
+  pipeline:
+    build:
+      args:
+        INCLUDE_AWS: "1"
+    environment: *aws-environment
+
+  airflow:
+    build:
+      args:
+        INCLUDE_AWS: "1"
+    environment: *aws-environment

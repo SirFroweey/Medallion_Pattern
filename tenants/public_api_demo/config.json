@@ -1,0 +1,21 @@
+{
+  "tenantId": "public_api_demo",
+  "description": "Live synthetic users and carts from DummyJSON",
+  "sqlTemplateTenant": "demo",
+  "metadata": {
+    "legacy": false
+  },
+  "goldDbSecretName": "DEMO_GOLD_DB_DSN",
+  "objects": [
+    {
+      "objectId": "customer_orders",
+      "source": {
+        "type": "api",
+        "apiSource": "dummyjson-orders"
+      },
+      "dbtStateScope": "tenant",
+      "goldTable": "customer_summary",
+      "goldLedger": "applied_batches"
+    }
+  ]
+}

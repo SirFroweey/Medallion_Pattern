@@ -1,0 +1,8 @@
+version: 2
+sources:
+  - name: lakehouse
+    description: Raw landing tables registered in the shared Glue database by aws/template.json.
+    schema: "{{ target.schema }}"
+    tables:
+      - name: raw_rows
+        description: One JSON source row per line, partitioned by tenant, entity, date and extraction batch.

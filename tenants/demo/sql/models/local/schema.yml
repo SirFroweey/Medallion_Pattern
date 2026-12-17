@@ -1,0 +1,14 @@
+version: 2
+models:
+  - name: customers
+    columns:
+      - name: customer_id
+        data_tests: [not_null, unique]
+  - name: orders
+    columns:
+      - name: customer_id
+        data_tests: [not_null]
+      - name: order_id
+        data_tests: [not_null]
+      - name: amount
+        data_tests: [not_null]

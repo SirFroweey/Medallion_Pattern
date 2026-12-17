@@ -1,0 +1,33 @@
+{
+  "tenantId": "aws_demo",
+  "description": "Partitioned S3 and Athena demo",
+  "metadata": {
+    "legacy": false
+  },
+  "goldDbSecretName": "DEMO_GOLD_DB_DSN",
+  "aws": {
+    "bucket": "REPLACE_WITH_LAKE_BUCKET",
+    "athenaDatabase": "REPLACE_WITH_ATHENA_DATABASE",
+    "athenaWorkgroup": "REPLACE_WITH_ATHENA_WORKGROUP",
+    "alertTopicArn": "REPLACE_WITH_ALERT_TOPIC_ARN",
+    "assetPipeline": {
+      "extractSchedule": "45 * * * *",
+      "catchupSchedule": "0 */6 * * *",
+      "batchSize": 1000
+    }
+  },
+  "sqlTemplateTenant": "demo",
+  "objects": [
+    {
+      "objectId": "customer_orders",
+      "source": {
+        "type": "api",
+        "apiSource": "demo-orders",
+        "snapshotMode": "full"
+      },
+      "dbtStateScope": "tenant",
+      "goldTable": "customer_summary",
+      "goldLedger": "applied_batches"
+    }
+  ]
+}

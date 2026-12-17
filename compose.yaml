@@ -1,0 +1,80 @@
+x-pipeline-environment: &pipeline-environment
+  SOURCE_API_GATEWAY_URL: http://source-api:8000
+  DEMO_SOURCE_DB_DSN: ${DEMO_SOURCE_DB_DSN:-postgresql://demo:demo@postgres:5432/demo}
+  DEMO_GOLD_DB_DSN: ${DEMO_GOLD_DB_DSN:-postgresql://demo:demo@postgres:5432/demo}
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: demo
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./tenants/demo/sql/seed.sql:/docker-entrypoint-initdb.d/01-seed.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "demo", "-d", "demo"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  source-api:
+    build: ./api-gateway
+    volumes:
+      - ./api-gateway/providers.json:/app/providers.json:ro
+      - ./api-gateway/integrations:/app/integrations:ro
+      - api_snapshots:/app/snapshots
+    healthcheck:
+      test: ["CMD", "python", "-B", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+
+  pipeline:
+    build:
+      context: .
+      target: pipeline
+    environment: *pipeline-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+      source-api:
+        condition: service_healthy
+    volumes:
+      - pipeline_data:/opt/project/data
+      - ./tenants:/opt/project/tenants:ro
+
+  charts:
+    profiles: ["charts"]
+    build:
+      context: .
+      target: charts
+    volumes:
+      - pipeline_data:/opt/project/data:ro
+      - ./tenants:/opt/project/tenants:ro
+
+  airflow:
+    profiles: ["airflow"]
+    build:
+      context: .
+      target: airflow
+    command: standalone
+    environment: *pipeline-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+      source-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - pipeline_data:/opt/project/data
+      - ./tenants:/opt/project/tenants:ro
+      - airflow_data:/opt/airflow
+
+volumes:
+  postgres_data:
+  pipeline_data:
+  airflow_data:
+  api_snapshots:

@@ -1,0 +1,21 @@
+customer_orders:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('CUSTOMER_DBT_DATABASE') }}"
+      schema: main
+      threads: "{{ env_var('CUSTOMER_DBT_THREADS', '2') | int }}"
+      settings:
+        memory_limit: "{{ env_var('CUSTOMER_DBT_MEMORY', '512MB') }}"
+        temp_directory: "{{ env_var('CUSTOMER_DBT_TEMP', '.tmp') }}"
+    aws:
+      type: athena
+      database: awsdatacatalog
+      schema: "{{ env_var('CUSTOMER_ATHENA_DATABASE') }}"
+      work_group: "{{ env_var('CUSTOMER_ATHENA_WORKGROUP') }}"
+      region_name: "{{ env_var('AWS_DEFAULT_REGION') }}"
+      s3_staging_dir: "s3://{{ env_var('CUSTOMER_LAKE_BUCKET') }}/athena-results/"
+      s3_data_dir: "s3://{{ env_var('CUSTOMER_LAKE_BUCKET') }}/warehouse/"
+      s3_data_naming: schema_table_unique
+      threads: 1

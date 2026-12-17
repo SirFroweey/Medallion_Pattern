@@ -1,0 +1,22 @@
+{
+  "tenantId": "api_demo",
+  "description": "Synthetic orders through the internal API gateway",
+  "metadata": {
+    "legacy": false
+  },
+  "goldDbSecretName": "DEMO_GOLD_DB_DSN",
+  "sqlTemplateTenant": "demo",
+  "objects": [
+    {
+      "objectId": "customer_orders",
+      "source": {
+        "type": "api",
+        "apiSource": "demo-orders",
+        "snapshotMode": "full"
+      },
+      "dbtStateScope": "tenant",
+      "goldTable": "customer_summary",
+      "goldLedger": "applied_batches"
+    }
+  ]
+}
