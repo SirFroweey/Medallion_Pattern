@@ -1,0 +1,31 @@
+title: dbt test results
+source: dbt_results
+queries:
+  test_results:
+    sql: |
+      SELECT
+        json_extract_string(item.value, '$.unique_id') AS test,
+        json_extract_string(item.value, '$.status') AS status,
+        TRY_CAST(json_extract_string(item.value, '$.failures') AS BIGINT) AS failures
+      FROM run_results
+      CROSS JOIN json_each(CAST(results AS JSON)) AS item
+      WHERE starts_with(json_extract_string(item.value, '$.unique_id'), 'test.')
+  status_counts:
+    sql: |
+      SELECT status, COUNT(*) AS count
+      FROM {{ queries.test_results.cache }}
+      GROUP BY status
+charts:
+  statuses:
+    title: Tests by status
+    query: status_counts
+    type: bar
+    x: status
+    y: count
+  details:
+    title: Test details
+    query: test_results
+    type: table
+rows:
+  - statuses
+  - details

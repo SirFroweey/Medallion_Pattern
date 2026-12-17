@@ -1,0 +1,5 @@
+sources:
+  dbt_results:
+    type: json
+    files:
+      run_results: run_results.json

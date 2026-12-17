@@ -1,0 +1,401 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Lake bucket, Glue Raw table, Athena workgroup, IAM policy and failure alerts; dbt creates Bronze and Silver Iceberg tables per tenant",
+  "Parameters": {
+    "DatabaseName": {
+      "Type": "String",
+      "Default": "customer_orders_lake",
+      "AllowedPattern": "^[a-z][a-z0-9_]{0,62}$",
+      "Description": "Glue database for Raw. Tenant databases are named <DatabaseName>_<tenant>. Use a different name for each stack in an account."
+    },
+    "AlertEmail": {
+      "Type": "String",
+      "Default": "",
+      "Description": "Optional address for failure alerts. AWS emails it a link to confirm the subscription."
+    },
+    "AlertWebhookUrl": {
+      "Type": "String",
+      "Default": "",
+      "NoEcho": true,
+      "AllowedPattern": "^$|^https://.+",
+      "Description": "Optional HTTPS endpoint for failure alerts, such as the one an incident.io AWS SNS alert source shows."
+    }
+  },
+  "Conditions": {
+    "HasAlertEmail": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "AlertEmail"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasAlertWebhook": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "AlertWebhookUrl"
+            },
+            ""
+          ]
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "Lake": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "ExpireAthenaResults",
+              "Status": "Enabled",
+              "Prefix": "athena-results/",
+              "ExpirationInDays": 7
+            },
+            {
+              "Id": "ExpireGoldExports",
+              "Status": "Enabled",
+              "Prefix": "gold-exports/",
+              "ExpirationInDays": 7
+            }
+          ]
+        }
+      }
+    },
+    "Catalog": {
+      "Type": "AWS::Glue::Database",
+      "Properties": {
+        "CatalogId": {
+          "Ref": "AWS::AccountId"
+        },
+        "DatabaseInput": {
+          "Name": {
+            "Ref": "DatabaseName"
+          },
+          "Description": "Customer pipeline sample catalog"
+        }
+      }
+    },
+    "QueryWorkgroup": {
+      "Type": "AWS::Athena::WorkGroup",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${AWS::StackName}-orders"
+        },
+        "State": "ENABLED",
+        "WorkGroupConfiguration": {
+          "EnforceWorkGroupConfiguration": true,
+          "BytesScannedCutoffPerQuery": 104857600,
+          "EngineVersion": {
+            "SelectedEngineVersion": "Athena engine version 3"
+          },
+          "ResultConfiguration": {
+            "OutputLocation": {
+              "Fn::Sub": "s3://${Lake}/athena-results/"
+            },
+            "EncryptionConfiguration": {
+              "EncryptionOption": "SSE_S3"
+            }
+          }
+        }
+      }
+    },
+    "RawRows": {
+      "Type": "AWS::Glue::Table",
+      "Properties": {
+        "CatalogId": {
+          "Ref": "AWS::AccountId"
+        },
+        "DatabaseName": {
+          "Ref": "Catalog"
+        },
+        "TableInput": {
+          "Name": "raw_rows",
+          "TableType": "EXTERNAL_TABLE",
+          "Parameters": {
+            "projection.tenant_id.type": "injected",
+            "projection.object_id.type": "injected",
+            "projection.year.type": "injected",
+            "projection.month.type": "injected",
+            "projection.day.type": "injected",
+            "projection.batch_id.type": "injected",
+            "EXTERNAL": "TRUE",
+            "classification": "text",
+            "projection.enabled": "true",
+            "storage.location.template": {
+              "Fn::Sub": "s3://${Lake}/tenant=${!tenant_id}/raw/${!object_id}/year=${!year}/month=${!month}/day=${!day}/batch=${!batch_id}/"
+            }
+          },
+          "PartitionKeys": [
+            {
+              "Name": "tenant_id",
+              "Type": "string"
+            },
+            {
+              "Name": "object_id",
+              "Type": "string"
+            },
+            {
+              "Name": "year",
+              "Type": "string"
+            },
+            {
+              "Name": "month",
+              "Type": "string"
+            },
+            {
+              "Name": "day",
+              "Type": "string"
+            },
+            {
+              "Name": "batch_id",
+              "Type": "string"
+            }
+          ],
+          "StorageDescriptor": {
+            "Location": {
+              "Fn::Sub": "s3://${Lake}/"
+            },
+            "InputFormat": "org.apache.hadoop.mapred.TextInputFormat",
+            "OutputFormat": "org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat",
+            "SerdeInfo": {
+              "SerializationLibrary": "org.apache.hadoop.hive.serde2.RegexSerDe",
+              "Parameters": {
+                "input.regex": "^(.*)$"
+              }
+            },
+            "Columns": [
+              {
+                "Name": "payload",
+                "Type": "string"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "Alerts": {
+      "Type": "AWS::SNS::Topic"
+    },
+    "AlertEmailSubscription": {
+      "Type": "AWS::SNS::Subscription",
+      "Condition": "HasAlertEmail",
+      "Properties": {
+        "TopicArn": {
+          "Ref": "Alerts"
+        },
+        "Protocol": "email",
+        "Endpoint": {
+          "Ref": "AlertEmail"
+        }
+      }
+    },
+    "AlertWebhookSubscription": {
+      "Type": "AWS::SNS::Subscription",
+      "Condition": "HasAlertWebhook",
+      "Properties": {
+        "TopicArn": {
+          "Ref": "Alerts"
+        },
+        "Protocol": "https",
+        "Endpoint": {
+          "Ref": "AlertWebhookUrl"
+        },
+        "RawMessageDelivery": false
+      }
+    },
+    "PipelinePolicy": {
+      "Type": "AWS::IAM::ManagedPolicy",
+      "Properties": {
+        "Description": "What the customer orders pipeline needs: its bucket, workgroup, Glue databases and alert topic",
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "ListLake",
+              "Effect": "Allow",
+              "Action": [
+                "s3:GetBucketLocation",
+                "s3:ListBucket",
+                "s3:ListBucketMultipartUploads"
+              ],
+              "Resource": {
+                "Fn::GetAtt": [
+                  "Lake",
+                  "Arn"
+                ]
+              }
+            },
+            {
+              "Sid": "ReadWriteLake",
+              "Effect": "Allow",
+              "Action": [
+                "s3:GetObject",
+                "s3:PutObject",
+                "s3:DeleteObject",
+                "s3:AbortMultipartUpload",
+                "s3:ListMultipartUploadParts"
+              ],
+              "Resource": {
+                "Fn::Sub": "${Lake.Arn}/*"
+              }
+            },
+            {
+              "Sid": "RunQueries",
+              "Effect": "Allow",
+              "Action": [
+                "athena:StartQueryExecution",
+                "athena:StopQueryExecution",
+                "athena:GetQueryExecution",
+                "athena:GetQueryResults",
+                "athena:GetWorkGroup"
+              ],
+              "Resource": {
+                "Fn::Sub": "arn:${AWS::Partition}:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${QueryWorkgroup}"
+              }
+            },
+            {
+              "Sid": "ReadDataCatalog",
+              "Effect": "Allow",
+              "Action": [
+                "athena:GetDataCatalog"
+              ],
+              "Resource": {
+                "Fn::Sub": "arn:${AWS::Partition}:athena:${AWS::Region}:${AWS::AccountId}:datacatalog/*"
+              }
+            },
+            {
+              "Sid": "ListDatabases",
+              "Effect": "Allow",
+              "Action": [
+                "glue:GetDatabase",
+                "glue:GetDatabases"
+              ],
+              "Resource": [
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog"
+                },
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/*"
+                }
+              ]
+            },
+            {
+              "Sid": "ReadRawTables",
+              "Effect": "Allow",
+              "Action": [
+                "glue:GetTable",
+                "glue:GetTables",
+                "glue:GetPartition",
+                "glue:GetPartitions",
+                "glue:BatchGetPartition"
+              ],
+              "Resource": [
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog"
+                },
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${DatabaseName}"
+                },
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${DatabaseName}/*"
+                }
+              ]
+            },
+            {
+              "Sid": "ManageTenantTables",
+              "Effect": "Allow",
+              "Action": [
+                "glue:CreateDatabase",
+                "glue:GetTable",
+                "glue:GetTables",
+                "glue:GetTableVersions",
+                "glue:CreateTable",
+                "glue:UpdateTable",
+                "glue:DeleteTable",
+                "glue:DeleteTableVersion",
+                "glue:GetPartition",
+                "glue:GetPartitions",
+                "glue:BatchGetPartition",
+                "glue:BatchCreatePartition",
+                "glue:BatchDeletePartition"
+              ],
+              "Resource": [
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog"
+                },
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${DatabaseName}_*"
+                },
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${DatabaseName}_*/*"
+                }
+              ]
+            },
+            {
+              "Sid": "SendAlerts",
+              "Effect": "Allow",
+              "Action": [
+                "sns:Publish"
+              ],
+              "Resource": {
+                "Ref": "Alerts"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "LakeBucket": {
+      "Value": {
+        "Ref": "Lake"
+      }
+    },
+    "AthenaDatabase": {
+      "Value": {
+        "Ref": "Catalog"
+      }
+    },
+    "AthenaWorkgroup": {
+      "Value": {
+        "Ref": "QueryWorkgroup"
+      }
+    },
+    "AlertTopicArn": {
+      "Value": {
+        "Ref": "Alerts"
+      }
+    },
+    "PipelinePolicyArn": {
+      "Value": {
+        "Ref": "PipelinePolicy"
+      }
+    }
+  }
+}

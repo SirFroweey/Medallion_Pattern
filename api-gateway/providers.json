@@ -1,0 +1,10 @@
+{
+  "dummyjson": {
+    "adapter": "dummyjson",
+    "baseUrl": "https://dummyjson.com"
+  },
+  "demo-orders": {
+    "adapter": "fixture",
+    "file": "demo_rows.json"
+  }
+}

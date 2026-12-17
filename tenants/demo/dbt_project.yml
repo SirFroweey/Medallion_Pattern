@@ -1,0 +1,35 @@
+name: customer_orders
+version: "1.0.0"
+config-version: 2
+profile: customer_orders
+model-paths: ["sql/models"]
+snapshot-paths: ["sql/snapshots"]
+test-paths: ["sql/tests"]
+macro-paths: ["sql/macros"]
+
+# One project, two targets. `local` (DuckDB) builds files for the free Docker demo.
+# `aws` (Athena) builds Iceberg tables in a Glue database per tenant. Shared logic lives in sql/macros.
+models:
+  customer_orders:
+    local:
+      +enabled: "{{ target.type == 'duckdb' }}"
+    lakehouse:
+      +enabled: "{{ target.type == 'athena' }}"
+      +schema: "{{ var('tenant_id', 'unset') }}"
+      +table_type: iceberg
+
+snapshots:
+  customer_orders:
+    local:
+      +enabled: "{{ target.type == 'duckdb' }}"
+    lakehouse:
+      +enabled: "{{ target.type == 'athena' }}"
+      +schema: "{{ var('tenant_id', 'unset') }}"
+      +table_type: iceberg
+
+data_tests:
+  customer_orders:
+    local:
+      +enabled: "{{ target.type == 'duckdb' }}"
+    lakehouse:
+      +enabled: "{{ target.type == 'athena' }}"

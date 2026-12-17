@@ -1,0 +1,25 @@
+version: 2
+# The var default only lets other targets parse this file; lakehouse runs always pass object_id.
+# Generic tests check only the entity being built, so their scans stay small as the tables grow.
+# The Bronze batch itself is validated by tests/lakehouse/invalid_bronze_batch.sql.
+models:
+  - name: silver_customers
+    columns:
+      - name: customer_id
+        data_tests:
+          - not_null:
+              config: {where: "object_id = '{{ var(\"object_id\", \"\") }}'"}
+      - name: _silver_run_id
+        data_tests:
+          - not_null:
+              config: {where: "object_id = '{{ var(\"object_id\", \"\") }}'"}
+  - name: silver_orders
+    columns:
+      - name: order_id
+        data_tests:
+          - not_null:
+              config: {where: "object_id = '{{ var(\"object_id\", \"\") }}'"}
+      - name: amount
+        data_tests:
+          - not_null:
+              config: {where: "object_id = '{{ var(\"object_id\", \"\") }}'"}

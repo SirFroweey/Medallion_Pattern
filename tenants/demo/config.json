@@ -1,0 +1,89 @@
+{
+  "tenantId": "demo",
+  "description": "Synthetic customer orders demo",
+  "metadata": {
+    "legacy": false
+  },
+  "goldDbSecretName": "DEMO_GOLD_DB_DSN",
+  "objects": [
+    {
+      "objectId": "customer_orders",
+      "source": {
+        "type": "sql",
+        "dialect": "postgresql",
+        "dbSecretName": "DEMO_SOURCE_DB_DSN",
+        "queryFile": "customer_orders.sql",
+        "snapshotMode": "full"
+      },
+      "dbtStateScope": "tenant",
+      "goldTable": "customer_summary",
+      "goldLedger": "applied_batches"
+    },
+    {
+      "objectId": "customers",
+      "source": {
+        "type": "sql",
+        "dialect": "postgresql",
+        "dbSecretName": "DEMO_SOURCE_DB_DSN",
+        "queryFile": "extract_customers.sql",
+        "identifiers": {
+          "table": "source.customers",
+          "order_column": "customer_id"
+        }
+      },
+      "bronzeColumns": {
+        "customer_id": "id",
+        "name": "full_name",
+        "email": "email_address",
+        "address": "street_address",
+        "order_id": null,
+        "amount": null
+      },
+      "goldTable": "customer_profiles",
+      "goldLedger": "customer_profile_batches"
+    }
+  ],
+  "queries": {
+    "extract": {
+      "defaultQuery": "customer_orders.sql",
+      "filterQueries": {
+        "postgresql": "filter_postgresql.sql",
+        "sqlite": "filter_sqlite.sql"
+      },
+      "missingOrderId": "missing_order_id.sql"
+    },
+    "readBronze": "read_bronze.sql",
+    "readSilver": "read_local_summary.sql",
+    "athena": {
+      "silverTable": "silver_customers",
+      "latestSnapshot": "athena_silver_snapshot.sql",
+      "silverRuns": "athena_silver_runs.sql",
+      "unloadSilver": "athena_unload_silver.sql"
+    },
+    "gold": {
+      "bootstrap": [
+        "lock_gold.sql",
+        "create_gold_schema.sql",
+        "create_gold_table.sql",
+        "create_gold_ledger.sql"
+      ],
+      "lockTenant": "lock_gold_tenant.sql",
+      "appliedBatches": "applied_gold_batches.sql",
+      "lastSequence": "last_gold_sequence.sql",
+      "createStage": "create_gold_stage.sql",
+      "stageRows": "stage_gold_rows.sql",
+      "deleteRows": "delete_gold_rows.sql",
+      "deleteStale": "delete_stale_gold.sql",
+      "mergeStage": "merge_gold_stage.sql",
+      "recordBatch": "record_gold_batch.sql"
+    }
+  },
+  "artifacts": {
+    "bronzeFile": "customer_order_rows.parquet",
+    "silverFiles": {
+      "customers": "customers.parquet",
+      "orders": "orders.parquet"
+    },
+    "summary": "customers"
+  }
+}
