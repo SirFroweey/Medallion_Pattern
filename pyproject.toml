@@ -13,7 +13,7 @@ dependencies = [
 
 [dependency-groups]
 aws = ["boto3>=1.40,<2"]
-dbt = ["dbt-core>=1.12,<1.13", "dbt-duckdb==1.11.1", "duckdb==1.4.3"]
+dbt = ["dbt-core>=1.12,<1.13", "dbt-duckdb==1.12.0", "duckdb==1.4.3"]
 dbt-aws = ["dbt-athena==1.11.3"]
 charts = ["dbt-charts==0.13.0"]
 dev = [
