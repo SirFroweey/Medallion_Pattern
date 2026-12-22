@@ -5,9 +5,11 @@ import os
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
 from adapters import ADAPTERS, fetch_rows
+from constants import PAGE_LIMIT_MAX
 from pagination import filter_rows, query_int, query_value
 from snapshot_store import SnapshotExpired, SnapshotStore
 
@@ -31,6 +33,35 @@ def load_integrations(root):
     return integrations
 
 
+class RowsQuery(NamedTuple):
+    """Validated query string of GET /v1/rows."""
+
+    selector: str
+    snapshot: str | None
+    offset: int
+    limit: int
+    customer_id: int | None
+    order_id: int | None
+
+    @classmethod
+    def parse(cls, raw_query):
+        query = parse_qs(raw_query, keep_blank_values=True)
+        selector = query_value(query, "api-source")
+        if selector is None:
+            raise ValueError("Supply exactly one api-source.")
+        parsed = cls(
+            selector=selector,
+            snapshot=query_value(query, "snapshot"),
+            offset=query_int(query, "offset", 0),
+            limit=query_int(query, "limit", PAGE_LIMIT_MAX),
+            customer_id=query_int(query, "customer_id"),
+            order_id=query_int(query, "order_id"),
+        )
+        if parsed.offset < 0 or not 1 <= parsed.limit <= PAGE_LIMIT_MAX:
+            raise ValueError("Use offset >= 0 and a limit from 1 through 100.")
+        return parsed
+
+
 class GatewayHandler(BaseHTTPRequestHandler):
     def __init__(self, *args, integrations, snapshots, **kwargs):
         self.integrations = integrations
@@ -43,39 +74,38 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return self.send_json(200, {"status": "ok"})
         if request.path != "/v1/rows":
             return self.send_json(404, {"error": "Unknown endpoint."})
-
         try:
-            query = parse_qs(request.query, keep_blank_values=True)
-            selector = query_value(query, "api-source")
-            if selector is None:
-                raise ValueError("Supply exactly one api-source.")
-            snapshot = query_value(query, "snapshot")
-            offset = query_int(query, "offset", 0)
-            limit = query_int(query, "limit", 100)
-            customer_id = query_int(query, "customer_id")
-            order_id = query_int(query, "order_id")
-            if offset < 0 or not 1 <= limit <= 100:
-                raise ValueError("Use offset >= 0 and a limit from 1 through 100.")
+            rows_query = RowsQuery.parse(request.query)
         except ValueError as error:
             return self.send_json(400, {"error": str(error)})
-
-        if selector not in self.integrations:
+        if rows_query.selector not in self.integrations:
             return self.send_json(404, {"error": "Unknown api-source."})
+        return self.serve_page(rows_query)
 
+    def serve_page(self, rows_query):
+        """First page: fetch from the provider and freeze a snapshot. Later pages: read the same snapshot."""
+        scope = {
+            "api-source": rows_query.selector,
+            "customer_id": rows_query.customer_id,
+            "order_id": rows_query.order_id,
+        }
         try:
-            scope = {"api-source": selector, "customer_id": customer_id, "order_id": order_id}
+            snapshot = rows_query.snapshot
             if snapshot is None:
-                batch = fetch_rows(self.integrations[selector])
-                filtered = filter_rows(batch.rows, customer_id=customer_id, order_id=order_id)
-                complete = batch.authoritative and customer_id is None and order_id is None
-                snapshot = self.snapshots.create(filtered, scope, authoritative=complete)
-            page = self.snapshots.read_page(snapshot, scope, offset, limit)
+                snapshot = self.create_snapshot(rows_query, scope)
+            page = self.snapshots.read_page(snapshot, scope, rows_query.offset, rows_query.limit)
         except SnapshotExpired:
             return self.send_json(409, {"error": "Snapshot expired. Restart from the first page."})
         except (ArithmeticError, OSError, KeyError, TypeError, ValueError) as error:
             self.log_error("Integration failed (%s)", type(error).__name__)
             return self.send_json(502, {"error": "Integration failed to return rows."})
         return self.send_json(200, page)
+
+    def create_snapshot(self, rows_query, scope):
+        batch = fetch_rows(self.integrations[rows_query.selector])
+        filtered = filter_rows(batch.rows, customer_id=rows_query.customer_id, order_id=rows_query.order_id)
+        complete = batch.authoritative and rows_query.customer_id is None and rows_query.order_id is None
+        return self.snapshots.create(filtered, scope, authoritative=complete)
 
     def send_json(self, status, body):
         payload = json.dumps(body).encode("utf-8")

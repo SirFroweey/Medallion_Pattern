@@ -8,6 +8,14 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from constants import (
+    ALLOWED_SCHEMES,
+    DEFAULT_MAX_RESPONSE_BYTES,
+    DEFAULT_PORTS,
+    MAX_RESPONSE_BYTES_LIMIT,
+    NEXT_PAGE_KEYS,
+    PROVIDER_TIMEOUT_SECONDS,
+)
 from dummyjson_adapter import fetch_customer_orders
 
 
@@ -19,13 +27,13 @@ class ProviderBatch:
 
 def origin(url):
     parts = urlsplit(url)
-    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    port = parts.port or DEFAULT_PORTS.get(parts.scheme)
     return parts.scheme, parts.hostname, port
 
 
 class ProviderRedirectHandler(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urlsplit(newurl).scheme not in {"http", "https"}:
+        if urlsplit(newurl).scheme not in ALLOWED_SCHEMES:
             raise HTTPError(req.full_url, code, "Unsupported provider redirect", headers, fp)
         if req.has_header("Authorization") and origin(req.full_url) != origin(newurl):
             raise HTTPError(req.full_url, code, "Cross-origin redirect blocked for authenticated request", headers, fp)
@@ -40,11 +48,11 @@ def fixture_rows(config):
     return ProviderBatch(json.loads(filename.read_text(encoding="utf-8")), authoritative=True)
 
 
-def read_json(url, headers=None, *, parse_float=float, max_bytes=16 * 1024 * 1024):
-    if urlsplit(url).scheme not in {"http", "https"}:
+def read_json(url, headers=None, *, parse_float=float, max_bytes=DEFAULT_MAX_RESPONSE_BYTES):
+    if urlsplit(url).scheme not in ALLOWED_SCHEMES:
         raise ValueError("Provider URL must use HTTP or HTTPS.")
     request = Request(url, headers=headers or {"Accept": "application/json"})
-    with HTTP.open(request, timeout=20) as response:
+    with HTTP.open(request, timeout=PROVIDER_TIMEOUT_SECONDS) as response:
         data = response.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise ValueError("Provider response exceeds its configured byte limit; use a paginated adapter.")
@@ -52,36 +60,52 @@ def read_json(url, headers=None, *, parse_float=float, max_bytes=16 * 1024 * 102
 
 
 def http_json_rows(config):
-    headers = {"Accept": "application/json"}
-    if secret_name := config.get("apiSecretName"):
-        headers["Authorization"] = f"Bearer {os.environ[secret_name]}"
-
-    url = config["url"]
-    if "{accountId}" in url:
-        url = url.replace("{accountId}", quote(config["accountId"], safe=""))
-    max_bytes = config.get("maxResponseBytes", 16 * 1024 * 1024)
-    if type(max_bytes) is not int or not 1 <= max_bytes <= 64 * 1024 * 1024:
-        raise ValueError("Provider maxResponseBytes must be an integer up to 64 MiB.")
-    payload = read_json(url, headers, max_bytes=max_bytes)
-
+    """One-request provider: the whole result must arrive in a single response."""
+    payload = read_json(_provider_url(config), _request_headers(config), max_bytes=_max_response_bytes(config))
     rows = payload[config["rowsKey"]] if "rowsKey" in config else payload
     if not isinstance(rows, list):
         raise ValueError("The HTTP provider must return a JSON array.")
     if not isinstance(payload, dict):
         return ProviderBatch(rows)
+    _reject_another_page(payload, config)
+    return ProviderBatch(rows, authoritative=_verified_complete(payload, rows, config))
 
-    total_key = config.get("totalKey", "total")
-    next_keys = {"next", "nextOffset", "next_page"}
-    if config.get("nextPageKey"):
-        next_keys.add(config["nextPageKey"])
+
+def _request_headers(config):
+    headers = {"Accept": "application/json"}
+    if secret_name := config.get("apiSecretName"):
+        headers["Authorization"] = f"Bearer {os.environ[secret_name]}"
+    return headers
+
+
+def _provider_url(config):
+    url = config["url"]
+    if "{accountId}" in url:
+        url = url.replace("{accountId}", quote(config["accountId"], safe=""))
+    return url
+
+
+def _max_response_bytes(config):
+    max_bytes = config.get("maxResponseBytes", DEFAULT_MAX_RESPONSE_BYTES)
+    if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_RESPONSE_BYTES_LIMIT:
+        raise ValueError("Provider maxResponseBytes must be an integer up to 64 MiB.")
+    return max_bytes
+
+
+def _reject_another_page(payload, config):
+    next_keys = NEXT_PAGE_KEYS | ({config["nextPageKey"]} if config.get("nextPageKey") else set())
     if any(payload.get(key) for key in next_keys):
         raise ValueError("The response has another page. Configure a paginated provider adapter.")
-    total = payload.get(total_key)
+
+
+def _verified_complete(payload, rows, config):
+    """Authoritative only when the config claims a complete snapshot and the provider's count proves it."""
+    total = payload.get(config.get("totalKey", "total"))
     if total is not None and (type(total) is not int or total != len(rows)):
         raise ValueError("The HTTP response count does not match the returned rows.")
     if config.get("completeSnapshot") and type(total) is not int:
         raise ValueError("An authoritative HTTP snapshot requires a verified total count.")
-    return ProviderBatch(rows, authoritative=bool(config.get("completeSnapshot") and total == len(rows)))
+    return bool(config.get("completeSnapshot") and total == len(rows))
 
 
 def dummyjson_rows(config):

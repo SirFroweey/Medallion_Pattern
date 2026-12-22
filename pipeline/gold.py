@@ -53,6 +53,36 @@ def applied_run_ids(config, item, run_ids):
             return {row[0] for row in cursor.fetchall()}
 
 
+def _newer_release_in_gold(cursor, config, item, delivery) -> bool:
+    cursor.execute(read_gold_sql(config, item, config.queries.gold.last_sequence), (config.tenant_id,))
+    row = cursor.fetchone()
+    latest = row[0] if row else None
+    return latest is not None and latest > delivery.sequence
+
+
+def _stage_batches(cursor, config, item, batches) -> int:
+    """Stage live rows and delete tombstoned customers; returns how many Silver rows were read."""
+    queries = config.queries.gold
+    cursor.execute(read_gold_sql(config, item, queries.create_stage))
+    insert_stage = read_gold_sql(config, item, queries.stage_rows)
+    delete_rows = read_gold_sql(config, item, queries.delete_rows)
+    seen = 0
+    for batch in batches:
+        rows = [SilverCustomerRow.model_validate(row) for row in batch]
+        cursor.executemany(
+            insert_stage,
+            [
+                GoldCustomerRow(tenant_id=config.tenant_id, **row.model_dump(exclude={"deleted"})).model_dump()
+                for row in rows
+                if not row.deleted
+            ],
+        )
+        if deleted := [row.customer_id for row in rows if row.deleted]:
+            cursor.execute(delete_rows, (config.tenant_id, deleted))
+        seen += len(rows)
+    return seen
+
+
 def publish_snapshot(config, item, batches, *, authoritative, delivery=None):
     tenant_id = config.tenant_id
     queries = config.queries.gold
@@ -60,32 +90,12 @@ def publish_snapshot(config, item, batches, *, authoritative, delivery=None):
         bootstrap(connection, config, item)
         with connection.transaction(), connection.cursor() as cursor:
             cursor.execute(read_gold_sql(config, item, queries.lock_tenant), (tenant_id,))
-            if delivery is not None:
-                cursor.execute(read_gold_sql(config, item, queries.last_sequence), (tenant_id,))
-                latest = cursor.fetchone()[0]
-                if latest is not None and latest > delivery.sequence:
-                    # A newer release is already in Gold, so these rows may be out of date.
-                    print("Gold already has a newer Silver release; nothing was loaded.")
-                    return 0
+            if delivery is not None and _newer_release_in_gold(cursor, config, item, delivery):
+                # A newer release is already in Gold, so these rows may be out of date.
+                print("Gold already has a newer Silver release; nothing was loaded.")
+                return 0
 
-            cursor.execute(read_gold_sql(config, item, queries.create_stage))
-            insert_stage = read_gold_sql(config, item, queries.stage_rows)
-            delete_rows = read_gold_sql(config, item, queries.delete_rows)
-            seen = 0
-            for batch in batches:
-                rows = [SilverCustomerRow.model_validate(row) for row in batch]
-                cursor.executemany(
-                    insert_stage,
-                    [
-                        GoldCustomerRow(tenant_id=tenant_id, **row.model_dump(exclude={"deleted"})).model_dump()
-                        for row in rows
-                        if not row.deleted
-                    ],
-                )
-                if deleted := [row.customer_id for row in rows if row.deleted]:
-                    cursor.execute(delete_rows, (tenant_id, deleted))
-                seen += len(rows)
-
+            seen = _stage_batches(cursor, config, item, batches)
             if delivery is not None and seen != delivery.row_count:
                 raise ValueError(f"Expected {delivery.row_count} Silver rows, found {seen}.")
             if authoritative:

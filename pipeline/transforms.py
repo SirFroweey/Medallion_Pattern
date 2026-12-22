@@ -1,6 +1,7 @@
 """Validate and normalize joined customer and order rows."""
 
 from itertools import groupby, islice
+from typing import Any
 
 import pandas as pd
 
@@ -16,7 +17,7 @@ def transform_customers(joined_rows):
     #     {"customer_id": 1, "name": "Alex", "email": "alex@example.com",
     #      "order_id": 101, "amount": 2500, "address": "10 Pine St"},
     # ]
-    records = {}
+    records: dict[Any, list[dict[str, Any]]] = {}
     for row in joined_rows:
         pk = row["customer_id"]
         if pk not in records:
@@ -78,17 +79,7 @@ def transform_customers_pandas(joined_rows):
 
 def transform_for_tenant(joined_rows, config, engine=None):
     rows = [JoinedCustomerRow.model_validate(row).model_dump() for row in joined_rows]
-    parents = {}
-    orders = {}
-    for row in rows:
-        customer_id = row["customer_id"]
-        parent = (row["name"], row["email"], row["address"])
-        if parents.setdefault(customer_id, parent) != parent:
-            raise ValueError(f"Conflicting source fields for customer {customer_id}.")
-        if row["order_id"] is not None:
-            order_key = (customer_id, row["order_id"])
-            if orders.setdefault(order_key, row["amount"]) != row["amount"]:
-                raise ValueError(f"Conflicting amounts for order {row['order_id']} in customer {customer_id}.")
+    _check_consistent(rows)
     transform = (
         transform_customers
         if engine == "python" or (engine is None and config.metadata.legacy)
@@ -97,10 +88,25 @@ def transform_for_tenant(joined_rows, config, engine=None):
     return [Customer.model_validate(record) for record in transform(rows)]
 
 
+def _check_consistent(rows):
+    """Duplicated join rows must agree: one set of customer fields per customer, one amount per order."""
+    parents: dict[Any, tuple[Any, Any, Any]] = {}
+    orders: dict[tuple[Any, Any], Any] = {}
+    for row in rows:
+        customer_id = row["customer_id"]
+        parent = (row["name"], row["email"], row["address"])
+        if parents.setdefault(customer_id, parent) != parent:
+            raise ValueError(f"Conflicting source fields for customer {customer_id}.")
+        if row["order_id"] is None:
+            continue
+        if orders.setdefault((customer_id, row["order_id"]), row["amount"]) != row["amount"]:
+            raise ValueError(f"Conflicting amounts for order {row['order_id']} in customer {customer_id}.")
+
+
 def transform_batches(rows, config, engine):
     """Keep each customer intact across source pages."""
     limit = config.resources.batch_rows
-    batch = []
+    batch: list[dict[str, Any]] = []
     previous = None
     for customer_id, group in groupby(rows, key=lambda row: row["customer_id"]):
         if type(customer_id) is not int or (previous is not None and customer_id <= previous):

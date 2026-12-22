@@ -148,6 +148,4 @@ class LakeStore:
         for entry in self.list_objects(prefix):
             response = self.client.get_object(Bucket=self.bucket, Key=entry["Key"])
             with closing(response["Body"]) as body, gzip.GzipFile(fileobj=body) as stream:
-                for line in stream:
-                    if line.strip():
-                        yield json.loads(line)
+                yield from (json.loads(line) for line in stream if line.strip())
