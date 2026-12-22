@@ -5,7 +5,7 @@ description = "Multi-tenant customer orders pipeline: SQL or API sources through
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "pandas==2.3.3",
+    "pandas==3.1.2",
     "duckdb==1.4.3",
     "psycopg[binary]==3.2.13",
     "pydantic>=2.11,<3",
