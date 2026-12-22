@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      dev-tools:
+        patterns: ["ruff", "mypy", "pytest*", "pre-commit", "pandas-stubs"]
+  - package-ecosystem: docker
+    directories: ["/", "/api-gateway"]
+    schedule:
+      interval: monthly

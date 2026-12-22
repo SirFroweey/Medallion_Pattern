@@ -1,1 +1,2 @@
+# Generated from pyproject.toml by tools/sync_requirements.py. Edit pyproject.toml, not this file.
 boto3>=1.40,<2

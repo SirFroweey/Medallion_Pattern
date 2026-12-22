@@ -2,3 +2,11 @@ __pycache__/
 .env
 data/
 *-whats-next-to-do-is-there-an-agent-skill-written.txt
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+.claude/settings.local.json

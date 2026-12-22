@@ -1,0 +1,5 @@
+# Keep LF line endings in the repository and the working tree on every OS (shell scripts break with CRLF).
+* text=auto eol=lf
+*.png binary
+*.gif binary
+*.parquet binary

@@ -1,0 +1,60 @@
+# Install once with `make hooks`. Runs on every commit; CI runs the same hooks on all files.
+# Keep the whole run under ~10 seconds: slow checks (the test suite) run in CI, not here.
+default_install_hook_types: [pre-commit]
+exclude: ^(data/|\.venv/)
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-ast
+      - id: debug-statements
+      - id: check-builtin-literals
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: [--maxkb=1000]
+      - id: check-merge-conflict
+      - id: check-case-conflict
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      # pyproject.toml is the only dependency list; this rewrites the requirements*.txt files Docker installs.
+      - id: sync-requirements
+        name: requirements files from pyproject.toml
+        entry: uv run --frozen python tools/sync_requirements.py
+        language: system
+        files: ^(pyproject\.toml|requirements.*\.txt)$
+        pass_filenames: false
+      # mypy runs in the project environment so it sees the real dependencies and the Pydantic plugin.
+      - id: mypy
+        name: mypy
+        entry: uv run --frozen mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+      # Complexity rating (LOW/MEDIUM/HIGH), SRP, DRY, constants, coupling and PII checks; see tools/quality_gate.
+      - id: quality-gate
+        name: quality gate
+        entry: sh tools/quality_gate/run.sh pre-commit
+        language: system
+        pass_filenames: false
+        always_run: true
