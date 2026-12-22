@@ -1,6 +1,6 @@
 ARG AIRFLOW_VERSION=3.4.0
 
-FROM python:3.12-slim-bookworm AS dbt
+FROM python:3.15-slim-bookworm AS dbt
 ARG INCLUDE_AWS=0
 COPY requirements-dbt.txt requirements-dbt-aws.txt /tmp/
 # The Athena adapter is only needed by the AWS lakehouse profile.
@@ -8,7 +8,7 @@ RUN python -m venv /opt/dbt \
     && /opt/dbt/bin/pip install --no-cache-dir -r /tmp/requirements-dbt.txt \
     && if [ "$INCLUDE_AWS" = "1" ]; then /opt/dbt/bin/pip install --no-cache-dir -r /tmp/requirements-dbt-aws.txt; fi
 
-FROM python:3.12-slim-bookworm AS charts
+FROM python:3.15-slim-bookworm AS charts
 COPY requirements-charts.txt /tmp/
 RUN pip install --no-cache-dir -r /tmp/requirements-charts.txt
 ENV DO_NOT_TRACK=1
@@ -16,7 +16,7 @@ WORKDIR /opt/project
 USER 50000:0
 ENTRYPOINT ["dct"]
 
-FROM python:3.12-slim-bookworm AS pipeline
+FROM python:3.15-slim-bookworm AS pipeline
 COPY --from=dbt /opt/dbt /opt/dbt
 ENV DBT_EXECUTABLE=/opt/dbt/bin/dbt
 WORKDIR /opt/project
