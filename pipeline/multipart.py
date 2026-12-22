@@ -2,6 +2,7 @@
 
 from contextlib import suppress
 from tempfile import SpooledTemporaryFile
+from typing import Any
 
 MIB = 1024 * 1024
 SPOOL_LIMIT = 8 * MIB
@@ -16,17 +17,22 @@ def choose_part_size(total):
     return max(SPOOL_LIMIT, (total + MAX_PARTS - 1) // MAX_PARTS)
 
 
+def _copy_exactly(source, target, size):
+    """Copy `size` bytes in bounded chunks; a short source is an error, not a smaller part."""
+    while size:
+        chunk = source.read(min(COPY_CHUNK, size))
+        if not chunk:
+            raise OSError("Unexpected end of the multipart source.")
+        target.write(chunk)
+        size -= len(chunk)
+
+
 def upload_parts(client, bucket, key, upload_id, file, total, part_size):
-    parts = []
+    parts: list[dict[str, Any]] = []
     for offset in range(0, total, part_size):
         remaining = min(part_size, total - offset)
         with SpooledTemporaryFile(max_size=SPOOL_LIMIT, mode="w+b") as part:
-            while remaining:
-                chunk = file.read(min(COPY_CHUNK, remaining))
-                if not chunk:
-                    raise OSError("Unexpected end of the multipart source.")
-                part.write(chunk)
-                remaining -= len(chunk)
+            _copy_exactly(file, part, remaining)
             part.seek(0)
             number = len(parts) + 1
             result = client.upload_part(Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=number, Body=part)

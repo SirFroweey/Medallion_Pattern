@@ -36,23 +36,21 @@ def land_raw(config, object_id, partition_day, extraction_id):
     with aws_client("s3") as client:
         lake = LakeStore(client, config.aws.bucket)
         if lake.head(key) is None:
-            captured_at = datetime.now(UTC).isoformat(timespec="microseconds")
-            source = build_source(item.source, config.read_sql, item.bronze_columns, config.queries.extract)
-            batch = source.read_batch()
-            try:
-                with closing(batch.rows):
-                    lake.put_records(
-                        key,
-                        batch.rows,
-                        metadata={
-                            "captured-at": captured_at,
-                            "authoritative": str(batch.authoritative).lower(),
-                        },
-                    )
-            except ArtifactConflict:
-                # A concurrent attempt may already have committed the canonical Raw snapshot.
-                if lake.head(key) is None:
-                    raise
-            if lake.head(key) is None:
-                raise RuntimeError("Raw snapshot was not committed.")
+            _write_raw_snapshot(lake, key, config, item)
     return {"object_id": object_id, "raw_key": key}
+
+
+def _write_raw_snapshot(lake, key, config, item):
+    captured_at = datetime.now(UTC).isoformat(timespec="microseconds")
+    source = build_source(item.source, config.read_sql, item.bronze_columns, config.queries.extract)
+    batch = source.read_batch()
+    metadata = {"captured-at": captured_at, "authoritative": str(batch.authoritative).lower()}
+    try:
+        with closing(batch.rows):
+            lake.put_records(key, batch.rows, metadata=metadata)
+    except ArtifactConflict:
+        # A concurrent attempt may already have committed the canonical Raw snapshot.
+        if lake.head(key) is None:
+            raise
+    if lake.head(key) is None:
+        raise RuntimeError("Raw snapshot was not committed.")

@@ -14,7 +14,7 @@ from airflow.sdk import Asset, AssetOrTimeSchedule, CronTriggerTimetable, get_cu
 
 from pipeline.dag_blueprint import DagBlueprint, run_timestamp
 from pipeline.lake_store import silver_release_key
-from pipeline.lakehouse_dbt import LakehouseBatch, build_layer, silver_run_id
+from pipeline.lakehouse_dbt import LakehouseBatch, Layer, build_layer, silver_run_id
 from pipeline.raw_extract import batch_id, land_raw
 from pipeline.silver_consumer import load_silver
 from pipeline.silver_release import publish_release
@@ -85,8 +85,8 @@ class AwsDbtLayerDag(DagBlueprint):
     dbt merges each entity into shared Iceberg tables, and concurrent commits to one table conflict.
     """
 
-    layer = None
-    next_layer = None
+    layer: Layer | None = None
+    next_layer: Layer | None = None
 
     @property
     def dag_id(self):
@@ -117,6 +117,8 @@ class AwsDbtLayerDag(DagBlueprint):
 
     def define_entity(self, item):
         config, layer = self.config, self.layer
+        if layer is None:
+            raise TypeError(f"{type(self).__name__} must set `layer`.")
 
         @task(outlets=self.outlets(item))
         def dbt_build(batch):

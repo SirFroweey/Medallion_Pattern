@@ -8,13 +8,15 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from pipeline.aws_backend import AwsConfig
+from pipeline.constants import DEFAULT_TEMPLATE_TENANT, LEGACY_GOLD, TEMPLATE_SECTIONS, TENANT_ID_REGEX
 from pipeline.query_config import QueryConfig
 from pipeline.sources import Identifier, SecretName, SourceConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
 TENANTS = ROOT / "tenants"
-TenantId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,62}$")]
+TenantId = Annotated[str, Field(pattern=f"^{TENANT_ID_REGEX}$")]
+TENANT_ID_PATTERN = re.compile(TENANT_ID_REGEX)
 
 
 ParquetFile = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]+\.parquet$")]
@@ -104,13 +106,18 @@ class TenantConfig(BaseModel):
         destinations = [name for item in self.objects for name in (item.gold_table, item.gold_ledger)]
         if len(set(destinations)) != len(destinations):
             raise ValueError("Each object requires its own Gold table and ledger.")
-        if self.uses_lakehouse:
-            if self.queries.athena is None:
-                raise ValueError("The lakehouse pipeline needs queries.athena for the consumer's Silver reads.")
-            if any(item.transform_engine != "dbt" for item in self.objects):
-                raise ValueError(
-                    "The lakehouse builds Silver with dbt on Athena; python and pandas engines are local only."
-                )
+        return self
+
+    @model_validator(mode="after")
+    def check_lakehouse(self):
+        if not self.uses_lakehouse:
+            return self
+        if self.queries.athena is None:
+            raise ValueError("The lakehouse pipeline needs queries.athena for the consumer's Silver reads.")
+        if any(item.transform_engine != "dbt" for item in self.objects):
+            raise ValueError(
+                "The lakehouse builds Silver with dbt on Athena; python and pandas engines are local only."
+            )
         return self
 
     @property
@@ -154,20 +161,35 @@ def tenant_config_paths():
 
 
 def read_tenant_config(path):
+    """Load a tenant config, upgrading older layouts in place, then validate it."""
     raw = json.loads(path.read_text(encoding="utf-8"))
     legacy_layout = path.parent == TENANTS
     expected_id = path.stem if legacy_layout else path.parent.name
     if raw.get("tenantId") != expected_id:
         raise ValueError(f"{path}: tenantId must match {expected_id!r}.")
+    _inherit_template_sections(raw, legacy_layout)
+    _upgrade_single_source(raw)
+    _upgrade_single_object(raw)
+    _upgrade_publish_gold(raw)
+    return TenantConfig.model_validate(raw)
+
+
+def _inherit_template_sections(raw, legacy_layout):
+    """Configs without their own queries or artifacts take them from their SQL template tenant (demo by default)."""
     if legacy_layout or ("objects" not in raw and "queries" not in raw):
-        raw.setdefault("sqlTemplateTenant", "demo")
-    missing = {"queries", "artifacts"} - raw.keys()
-    if missing and (template := raw.get("sqlTemplateTenant")):
-        if not isinstance(template, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", template):
-            raise ValueError("Invalid SQL template tenant ID.")
-        template_path = TENANTS / template / "config.json"
-        defaults = json.loads(template_path.read_text(encoding="utf-8"))
-        raw.update({key: defaults[key] for key in missing})
+        raw.setdefault("sqlTemplateTenant", DEFAULT_TEMPLATE_TENANT)
+    missing = set(TEMPLATE_SECTIONS) - raw.keys()
+    template = raw.get("sqlTemplateTenant")
+    if not missing or not template:
+        return
+    if not isinstance(template, str) or not TENANT_ID_PATTERN.fullmatch(template):
+        raise ValueError("Invalid SQL template tenant ID.")
+    defaults = json.loads((TENANTS / template / "config.json").read_text(encoding="utf-8"))
+    raw.update({key: defaults[key] for key in missing})
+
+
+def _upgrade_single_source(raw):
+    """Oldest layout: one PostgreSQL source named by sourceDbSecretName."""
     if "source" not in raw and "sourceDbSecretName" in raw:
         raw["source"] = {
             "type": "sql",
@@ -175,21 +197,23 @@ def read_tenant_config(path):
             "dbSecretName": raw["sourceDbSecretName"],
             "queryFile": raw["queries"]["extract"]["defaultQuery"],
         }
+
+
+def _upgrade_single_object(raw):
+    """Layout before `objects`: one top-level source publishing the customer summary."""
     if "objects" not in raw and "source" in raw:
         raw["objects"] = [
-            {
-                "objectId": "customer_orders",
-                "source": raw["source"],
-                "goldTable": "customer_summary",
-                "goldLedger": "applied_batches",
-                "dbtStateScope": "tenant",
-            }
+            {"objectId": "customer_orders", "source": raw["source"], **LEGACY_GOLD, "dbtStateScope": "tenant"}
         ]
+
+
+def _upgrade_publish_gold(raw):
+    """`publishGold` became an explicit engine plus an explicit Gold destination."""
+    engine = "python" if raw.get("metadata", {}).get("legacy") else "pandas"
     for item in raw.get("objects", []):
-        if "publishGold" in item:
-            previous_publisher = item.pop("publishGold")
-            item.setdefault("transformEngine", "python" if raw.get("metadata", {}).get("legacy") else "pandas")
-            if previous_publisher is True:
-                item.setdefault("goldTable", "customer_summary")
-                item.setdefault("goldLedger", "applied_batches")
-    return TenantConfig.model_validate(raw)
+        if "publishGold" not in item:
+            continue
+        publishes = item.pop("publishGold") is True
+        item.setdefault("transformEngine", engine)
+        for key, value in LEGACY_GOLD.items() if publishes else ():
+            item.setdefault(key, value)

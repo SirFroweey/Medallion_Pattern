@@ -3,7 +3,7 @@
 import json
 import os
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,8 +13,9 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 import psycopg
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from pipeline.constants import GATEWAY_TIMEOUT_SECONDS
 from pipeline.contracts import BigInt
 
 SecretName = Annotated[str, Field(pattern=r"^[A-Z_][A-Z0-9_]*$")]
@@ -68,7 +69,7 @@ def resolve_secret(name: str) -> str:
 
 @dataclass(frozen=True)
 class SourceBatch:
-    rows: Iterator[dict[str, Any]]
+    rows: Generator[dict[str, Any]]
     authoritative: bool
 
 
@@ -112,18 +113,19 @@ class SqlSource:
     def read_batch(self) -> SourceBatch:
         return SourceBatch(self.iter_rows(), self.config.snapshotMode == "full")
 
-    def iter_rows(self) -> Iterator[dict[str, Any]]:
+    def iter_rows(self) -> Generator[dict[str, Any]]:
         dialect = SQL_DIALECTS[self.config.dialect]
-        with closing(dialect.connect(resolve_secret(self.config.dbSecretName))) as connection:
-            with closing(dialect.open_cursor(connection)) as cursor:
-                if self.parameters is None:
-                    cursor.execute(self.query)
-                else:
-                    cursor.execute(self.query, self.parameters)
-                columns = [column[0] for column in cursor.description]
-                while records := cursor.fetchmany(self.config.fetchSize):
-                    for row in records:
-                        yield dict(zip(columns, row, strict=True))
+        with (
+            closing(dialect.connect(resolve_secret(self.config.dbSecretName))) as connection,
+            closing(dialect.open_cursor(connection)) as cursor,
+        ):
+            if self.parameters is None:
+                cursor.execute(self.query)
+            else:
+                cursor.execute(self.query, self.parameters)
+            columns = [column[0] for column in cursor.description]
+            while records := cursor.fetchmany(self.config.fetchSize):
+                yield from (dict(zip(columns, row, strict=True)) for row in records)
 
 
 class ApiSource:
@@ -133,51 +135,61 @@ class ApiSource:
     def read_batch(self) -> SourceBatch:
         return SourceBatch(self.iter_rows(), self.config.snapshotMode == "full")
 
-    def iter_rows(self) -> Iterator[dict[str, Any]]:
+    def iter_rows(self) -> Generator[dict[str, Any]]:
+        """Read every page of one gateway snapshot. Later pages are pinned to the first page's snapshot."""
         base_url = resolve_secret("SOURCE_API_GATEWAY_URL").rstrip("/")
         params = {"api-source": self.config.apiSource, **self.config.filters.model_dump(exclude_none=True)}
-        offset = 0
-        expected_total = None
-        complete = None
+        offset, first = 0, None
         while True:
-            query = urlencode({**params, "offset": offset})
-            with urlopen(f"{base_url}/v1/rows?{query}", timeout=120) as response:
-                payload = json.load(response)
-
-            batch = payload.get("rows") if isinstance(payload, dict) else None
-            if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
-                raise ValueError("The source gateway must return a rows array of objects.")
-            snapshot = payload.get("snapshot")
-            if not isinstance(snapshot, str) or not snapshot or params.get("snapshot", snapshot) != snapshot:
-                raise ValueError("The source gateway returned an invalid snapshot.")
-            total = payload.get("total")
-            authoritative = payload.get("authoritative", False)
-            if type(total) is not int or total < 0 or type(authoritative) is not bool:
-                raise ValueError("The source gateway returned invalid snapshot metadata.")
-            if expected_total is None:
-                expected_total, complete = total, authoritative
-            if total != expected_total or authoritative != complete:
-                raise ValueError("The source gateway changed metadata during pagination.")
-            if "nextOffset" not in payload:
-                raise ValueError("The source gateway response is missing nextOffset.")
-            next_offset = payload["nextOffset"]
-            if next_offset is None:
-                if offset + len(batch) != expected_total:
-                    raise ValueError("The gateway snapshot ended before all rows arrived.")
-                if self.config.snapshotMode == "full" and not complete:
-                    raise ValueError("The API gateway did not verify a complete source snapshot.")
-                yield from batch
+            page = _fetch_page(base_url, {**params, "offset": offset})
+            first = first or page
+            page.check_consistent_with(first)
+            if page.next_offset is None:
+                page.check_final(offset, require_complete=self.config.snapshotMode == "full")
+                yield from page.rows
                 return
-            if (
-                type(next_offset) is not int
-                or not batch
-                or next_offset != offset + len(batch)
-                or next_offset >= expected_total
-            ):
-                raise ValueError("The source gateway returned an invalid nextOffset.")
-            yield from batch
-            params["snapshot"] = snapshot
-            offset = next_offset
+            page.check_next_offset(offset)
+            yield from page.rows
+            params["snapshot"] = page.snapshot
+            offset = page.next_offset
+
+
+class GatewayPage(BaseModel):
+    """One page of the source gateway's /v1/rows contract. Strict: no coercion, so `true` is not a count."""
+
+    model_config = ConfigDict(strict=True, frozen=True, hide_input_in_errors=True)
+
+    rows: list[dict[str, Any]]
+    snapshot: str = Field(min_length=1)
+    total: int = Field(ge=0)
+    authoritative: bool = False
+    next_offset: int | None = Field(alias="nextOffset")
+
+    def check_consistent_with(self, first: "GatewayPage") -> None:
+        if self.snapshot != first.snapshot:
+            raise ValueError("The source gateway returned an invalid snapshot.")
+        if (self.total, self.authoritative) != (first.total, first.authoritative):
+            raise ValueError("The source gateway changed metadata during pagination.")
+
+    def check_final(self, offset: int, *, require_complete: bool) -> None:
+        if offset + len(self.rows) != self.total:
+            raise ValueError("The gateway snapshot ended before all rows arrived.")
+        if require_complete and not self.authoritative:
+            raise ValueError("The API gateway did not verify a complete source snapshot.")
+
+    def check_next_offset(self, offset: int) -> None:
+        expected = offset + len(self.rows)
+        if not self.rows or self.next_offset != expected or expected >= self.total:
+            raise ValueError("The source gateway returned an invalid nextOffset.")
+
+
+def _fetch_page(base_url: str, params: dict[str, Any]) -> GatewayPage:
+    with urlopen(f"{base_url}/v1/rows?{urlencode(params)}", timeout=GATEWAY_TIMEOUT_SECONDS) as response:
+        payload = json.load(response)
+    try:
+        return GatewayPage.model_validate(payload)
+    except ValidationError as error:
+        raise ValueError(f"The source gateway broke its page contract: {error}") from error
 
 
 def quote_identifier(path):
@@ -202,17 +214,20 @@ def render_query(query, *, identifiers=None, literals=None):
             continue
         if format_spec or conversion:
             raise ValueError(f"Invalid SQL placeholder {field!r}.")
-        if field in identifiers:
-            result.append(quote_identifier(identifiers[field]))
-        elif field in literals:
-            value = literals[field]
-            values = value if isinstance(value, (list, tuple)) else [value]
-            if not values:
-                raise ValueError(f"SQL placeholder {field!r} needs at least one value.")
-            result.append(", ".join(sql_literal(item) for item in values))
-        else:
-            raise ValueError(f"Unknown SQL placeholder {field!r}.")
+        result.append(_render_placeholder(field, identifiers, literals))
     return "".join(result)
+
+
+def _render_placeholder(field, identifiers, literals):
+    if field in identifiers:
+        return quote_identifier(identifiers[field])
+    if field not in literals:
+        raise ValueError(f"Unknown SQL placeholder {field!r}.")
+    value = literals[field]
+    values = value if isinstance(value, (list, tuple)) else [value]
+    if not values:
+        raise ValueError(f"SQL placeholder {field!r} needs at least one value.")
+    return ", ".join(sql_literal(item) for item in values)
 
 
 def render_extract_query(query, identifiers):

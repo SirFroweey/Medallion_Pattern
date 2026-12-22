@@ -4,29 +4,36 @@ from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urlencode
 
+from constants import DUMMYJSON_PAGE_SIZE
+
 
 def read_pages(base_url, resource, fields, read_json, *, parse_float=float):
+    """Offset pagination until `total`, rejecting pages that shift underneath us."""
     rows = []
     identifiers = set()
     expected_total = None
     while True:
-        query = urlencode({"limit": 100, "skip": len(rows), "select": fields})
+        query = urlencode({"limit": DUMMYJSON_PAGE_SIZE, "skip": len(rows), "select": fields})
         payload = read_json(f"{base_url}/{resource}?{query}", parse_float=parse_float)
-        batch = payload[resource]
-        total = payload["total"]
+        batch, total = payload[resource], payload["total"]
         if type(total) is not int or payload.get("skip") != len(rows):
             raise ValueError(f"DummyJSON {resource} returned an invalid page.")
-        if expected_total is None:
-            expected_total = total
-        ids = {row["id"] for row in batch}
-        if total != expected_total or len(ids) != len(batch) or identifiers & ids:
-            raise ValueError(f"DummyJSON {resource} changed during pagination.")
+        expected_total = total if expected_total is None else expected_total
+        ids = _new_ids(batch, identifiers, total == expected_total, resource)
         rows.extend(batch)
         identifiers.update(ids)
         if len(rows) == total:
             return rows
         if not batch or len(rows) > total:
             raise ValueError(f"DummyJSON {resource} returned an inconsistent total.")
+
+
+def _new_ids(batch, seen, total_unchanged, resource):
+    """IDs on this page; every one must be unique and unseen, and the total must not have moved."""
+    ids = {row["id"] for row in batch}
+    if not total_unchanged or len(ids) != len(batch) or seen & ids:
+        raise ValueError(f"DummyJSON {resource} changed during pagination.")
+    return ids
 
 
 def fetch_customer_orders(base_url, read_json):
