@@ -1,9 +1,9 @@
 """S3 object keys, I/O and conditional writes."""
 
-from contextlib import closing
 import gzip
-from hashlib import file_digest, sha256
 import json
+from contextlib import closing
+from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
 
@@ -82,8 +82,12 @@ class LakeStore:
         options = {"IfNoneMatch": "*"} if immutable else {}
         try:
             self.client.put_object(
-                Bucket=self.bucket, Key=key, Body=body, ContentType=content_type,
-                Metadata={**(metadata or {}), "sha256": digest}, **options
+                Bucket=self.bucket,
+                Key=key,
+                Body=body,
+                ContentType=content_type,
+                Metadata={**(metadata or {}), "sha256": digest},
+                **options,
             )
         except self.client.exceptions.ClientError as error:
             if not immutable or error.response["Error"]["Code"] not in {"PreconditionFailed", "412"}:
@@ -103,7 +107,12 @@ class LakeStore:
             return
         try:
             put_multipart(
-                self.client, self.bucket, key, stream, size, content_type,
+                self.client,
+                self.bucket,
+                key,
+                stream,
+                size,
+                content_type,
                 {**(metadata or {}), "sha256": digest},
             )
         except self.client.exceptions.ClientError as error:

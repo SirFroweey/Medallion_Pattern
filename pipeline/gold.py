@@ -27,10 +27,13 @@ def read_local_summary(silver_path, query, filename, limits):
 
 
 def read_gold_sql(config, item, filename):
-    return render_extract_query(config.read_sql(filename), {
-        "gold_table": f"gold.{item.gold_table}",
-        "gold_ledger": f"gold.{item.gold_ledger}",
-    })
+    return render_extract_query(
+        config.read_sql(filename),
+        {
+            "gold_table": f"gold.{item.gold_table}",
+            "gold_ledger": f"gold.{item.gold_ledger}",
+        },
+    )
 
 
 def bootstrap(connection, config, item):
@@ -44,7 +47,9 @@ def applied_run_ids(config, item, run_ids):
     with psycopg.connect(resolve_secret(config.gold_db_secret_name)) as connection:
         bootstrap(connection, config, item)
         with connection.cursor() as cursor:
-            cursor.execute(read_gold_sql(config, item, config.queries.gold.applied_batches), (config.tenant_id, run_ids))
+            cursor.execute(
+                read_gold_sql(config, item, config.queries.gold.applied_batches), (config.tenant_id, run_ids)
+            )
             return {row[0] for row in cursor.fetchall()}
 
 
@@ -69,10 +74,14 @@ def publish_snapshot(config, item, batches, *, authoritative, delivery=None):
             seen = 0
             for batch in batches:
                 rows = [SilverCustomerRow.model_validate(row) for row in batch]
-                cursor.executemany(insert_stage, [
-                    GoldCustomerRow(tenant_id=tenant_id, **row.model_dump(exclude={"deleted"})).model_dump()
-                    for row in rows if not row.deleted
-                ])
+                cursor.executemany(
+                    insert_stage,
+                    [
+                        GoldCustomerRow(tenant_id=tenant_id, **row.model_dump(exclude={"deleted"})).model_dump()
+                        for row in rows
+                        if not row.deleted
+                    ],
+                )
                 if deleted := [row.customer_id for row in rows if row.deleted]:
                     cursor.execute(delete_rows, (tenant_id, deleted))
                 seen += len(rows)
@@ -92,7 +101,9 @@ def publish_snapshot(config, item, batches, *, authoritative, delivery=None):
 
 def load(silver_path, config, item, *, authoritative=False):
     summary = read_local_summary(
-        silver_path, config.read_sql(config.queries.read_silver),
-        config.artifacts.silver_files[config.artifacts.summary], config.resources,
+        silver_path,
+        config.read_sql(config.queries.read_silver),
+        config.artifacts.silver_files[config.artifacts.summary],
+        config.resources,
     )
     return publish_snapshot(config, item, summary, authoritative=authoritative)

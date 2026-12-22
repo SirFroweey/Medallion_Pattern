@@ -27,8 +27,12 @@ CREATE TABLE raw_rows (
 
 def row(customer_id, order_id=None, amount=None):
     return {
-        "customer_id": customer_id, "name": "A", "email": "a@example.com", "address": "A St",
-        "order_id": order_id, "amount": amount,
+        "customer_id": customer_id,
+        "name": "A",
+        "email": "a@example.com",
+        "address": "A St",
+        "order_id": order_id,
+        "amount": amount,
     }
 
 
@@ -68,7 +72,12 @@ class LakehouseModelTests(unittest.TestCase):
                 )
         state, run_dir, _ = run_workspace("lakehouse", self.config, self.item, batch.partition_day)
         variables = layer_variables(
-            self.config, self.item, "silver", batch, f"run-{self.builds}", complete_snapshot=complete,
+            self.config,
+            self.item,
+            "silver",
+            batch,
+            f"run-{self.builds}",
+            complete_snapshot=complete,
         )
         run_dbt(self.config, state, run_dir, variables, ["--select", "tag:bronze", "tag:silver"])
 
@@ -94,9 +103,7 @@ class LakehouseModelTests(unittest.TestCase):
 
         # Customer 2 and order 11 are gone. Customer 3 did not change, so it keeps its stamp.
         self.build([row(1, 10, 50), row(3)], complete=True)
-        self.assertEqual(
-            self.customers(), {1: [False, 50, "run-4"], 2: [True, 30, "run-4"], 3: [False, 0, "run-1"]}
-        )
+        self.assertEqual(self.customers(), {1: [False, 50, "run-4"], 2: [True, 30, "run-4"], 3: [False, 0, "run-1"]})
         orders = "SELECT order_id, _deleted FROM main_aws_demo.silver_orders ORDER BY 1"
         self.assertEqual(self.query(orders), [(10, False), (11, True), (20, True)])
 

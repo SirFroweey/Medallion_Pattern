@@ -2,12 +2,12 @@ import io
 import json
 import sys
 import unittest
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 from urllib.request import Request
-from unittest.mock import MagicMock, patch
 
 from pipeline.config import TENANTS, read_tenant_config
 from pipeline.contracts import JoinedCustomerRow
@@ -26,7 +26,7 @@ class BoundaryTests(unittest.TestCase):
         self.assertTrue(connection.cursor.call_args.kwargs.get("name"))
 
     def test_raw_json_preserves_database_types(self):
-        timestamp = datetime(2026, 12, 5, 12, tzinfo=timezone.utc)
+        timestamp = datetime(2026, 12, 5, 12, tzinfo=UTC)
         actual = json.loads(raw_json({"date": date(2026, 12, 5), "timestamp": timestamp, "amount": Decimal("3.2100")}))
         self.assertEqual(actual, {"date": "2026-12-05", "timestamp": "2026-12-05T12:00:00+00:00", "amount": "3.2100"})
 

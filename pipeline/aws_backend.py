@@ -1,9 +1,9 @@
 """AWS settings, S3 transfers and Athena query execution for the lakehouse path."""
 
 from contextlib import closing
-from urllib.parse import urlsplit
 from pathlib import Path
 from time import monotonic, sleep
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -74,8 +74,10 @@ def run_query(config, sql, parameters=(), *, timeout_seconds):
     with aws_client("athena") as athena:
         options = {"ExecutionParameters": [sql_literal(value) for value in parameters]} if parameters else {}
         query_id = athena.start_query_execution(
-            QueryString=sql, QueryExecutionContext={"Database": config.athenaDatabase},
-            WorkGroup=config.athenaWorkgroup, **options,
+            QueryString=sql,
+            QueryExecutionContext={"Database": config.athenaDatabase},
+            WorkGroup=config.athenaWorkgroup,
+            **options,
         )["QueryExecutionId"]
         wait_for_query(athena, query_id, timeout_seconds)
     return query_id

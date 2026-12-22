@@ -1,13 +1,14 @@
 """Read SQL sources or call the internal source API gateway."""
 
-from contextlib import closing
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
 from string import Formatter
-from typing import Annotated, Any, Callable, Iterator, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -42,7 +43,6 @@ class SourceOptions(BaseModel):
 
 
 class SqlSourceConfig(SourceOptions):
-
     type: Literal["sql"]
     dialect: Literal["postgresql", "sqlite"]
     dbSecretName: SecretName
@@ -52,7 +52,6 @@ class SqlSourceConfig(SourceOptions):
 
 
 class ApiSourceConfig(SourceOptions):
-
     type: Literal["api"]
     apiSource: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,62}$")]
 
@@ -169,7 +168,12 @@ class ApiSource:
                     raise ValueError("The API gateway did not verify a complete source snapshot.")
                 yield from batch
                 return
-            if type(next_offset) is not int or not batch or next_offset != offset + len(batch) or next_offset >= expected_total:
+            if (
+                type(next_offset) is not int
+                or not batch
+                or next_offset != offset + len(batch)
+                or next_offset >= expected_total
+            ):
                 raise ValueError("The source gateway returned an invalid nextOffset.")
             yield from batch
             params["snapshot"] = snapshot
@@ -224,7 +228,9 @@ def build_source(config: SourceConfig, read_sql, bronze_columns, queries) -> Sou
         filtered_query = wrapper.format(
             source_query=query.strip().removesuffix(";"),
             customer_column=quote_identifier(bronze_columns.customer_id),
-            order_column=quote_identifier(bronze_columns.order_id) if bronze_columns.order_id else read_sql(queries.missing_order_id).strip(),
+            order_column=quote_identifier(bronze_columns.order_id)
+            if bronze_columns.order_id
+            else read_sql(queries.missing_order_id).strip(),
         )
         return SqlSource(config, filtered_query, config.filters.model_dump())
     return ApiSource(config)

@@ -1,6 +1,6 @@
 """Run one lakehouse dbt layer (Raw -> Bronze or Bronze -> Silver) for one entity on Athena."""
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from hashlib import sha256
 from typing import Annotated, Literal
 
@@ -26,7 +26,7 @@ class LakehouseBatch(BaseModel):
 
 def silver_run_id(dag_run_id, try_number):
     """Stamp each attempt separately, so rows a cleared run changes are not mistaken for already loaded ones."""
-    return sha256(f"{dag_run_id}|{try_number}".encode("utf-8")).hexdigest()[:32]
+    return sha256(f"{dag_run_id}|{try_number}".encode()).hexdigest()[:32]
 
 
 def layer_selection(layer: Layer):
@@ -55,7 +55,7 @@ def layer_variables(config, item, layer: Layer, batch: LakehouseBatch, silver_ru
             silver_run_id=silver_run_id,
             # Only a complete copy of the source can show that a row was deleted.
             complete_snapshot=complete_snapshot,
-            ingested_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+            ingested_at=datetime.now(UTC).isoformat(timespec="microseconds"),
         )
     return variables
 
@@ -69,7 +69,14 @@ def build_layer(config, item, layer: Layer, batch: LakehouseBatch, silver_run_id
     state, run_dir, _ = run_workspace(f"lakehouse-{layer}", config, item, batch.partition_day)
     try:
         run_dbt(
-            config, state, run_dir, variables, layer_selection(layer), report=True, target=DBT_TARGET, environment=athena_environment(config),
+            config,
+            state,
+            run_dir,
+            variables,
+            layer_selection(layer),
+            report=True,
+            target=DBT_TARGET,
+            environment=athena_environment(config),
         )
     finally:
         # Failed tests are when the board matters most, so publish it either way.

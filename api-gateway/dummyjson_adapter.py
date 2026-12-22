@@ -1,7 +1,7 @@
 """Map DummyJSON users and carts to the gateway's customer-order contract."""
 
 from collections import defaultdict
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urlencode
 
 

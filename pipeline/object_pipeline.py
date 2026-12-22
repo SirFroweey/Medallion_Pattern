@@ -15,4 +15,6 @@ def transform_bronze(bronze, config, item, partition_day, *, upload=True):
     if item.transform_engine == "dbt":
         return build_silver(None, config, item, partition_day, bronze_path=bronze, upload=upload)
     rows = iter_parquet_rows(bronze, config.read_sql(config.queries.read_bronze), config.resources)
-    return build_silver(transform_batches(rows, config, item.transform_engine), config, item, partition_day, upload=upload)
+    return build_silver(
+        transform_batches(rows, config, item.transform_engine), config, item, partition_day, upload=upload
+    )

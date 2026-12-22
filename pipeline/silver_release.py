@@ -35,7 +35,9 @@ def publish_release(config, item):
     release = SilverRelease.model_validate(rows[0])
     with aws_backend.aws_client("s3") as client:
         LakeStore(client, config.aws.bucket).put_json(
-            silver_release_key(config.tenant_id, item.object_id), release.model_dump(), immutable=False,
+            silver_release_key(config.tenant_id, item.object_id),
+            release.model_dump(),
+            immutable=False,
         )
     return release
 

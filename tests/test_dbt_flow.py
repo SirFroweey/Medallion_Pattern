@@ -16,8 +16,9 @@ from pipeline.gold import read_local_summary
 from pipeline.object_pipeline import transform_object
 from pipeline.sources import SqlDialect, client_cursor
 
-
 seed = (TENANTS / "demo" / "sql" / "test_fixtures" / "sqlite_seed.sql").read_text(encoding="utf-8")
+
+
 def connect(_):
     db = sqlite3.connect(":memory:")
     db.executescript(seed)
@@ -41,8 +42,10 @@ class DbtFlowTests(unittest.TestCase):
             self.assertTrue(raw["authoritative"])
             silver = transform_object(raw["reference"], config, item, day)
             batches = read_local_summary(
-                silver, config.read_sql(config.queries.read_silver),
-                config.artifacts.silver_files[config.artifacts.summary], config.resources,
+                silver,
+                config.read_sql(config.queries.read_silver),
+                config.artifacts.silver_files[config.artifacts.summary],
+                config.resources,
             )
             summary = [row for batch in batches for row in batch]
             self.assertEqual(len(summary), 2)
@@ -58,4 +61,6 @@ class DbtFlowTests(unittest.TestCase):
             raw.write_bytes(b"")
             bronze = materialize_bronze(str(raw), config, item, date(2026, 12, 5), input_format="newline_delimited")
             with duckdb.connect() as connection:
-                self.assertEqual(connection.execute(config.read_sql(config.queries.read_bronze), [str(bronze)]).fetchall(), [])
+                self.assertEqual(
+                    connection.execute(config.read_sql(config.queries.read_bronze), [str(bronze)]).fetchall(), []
+                )

@@ -2,8 +2,8 @@
 
 import json
 import os
-from shutil import copyfile
 import subprocess
+from shutil import copyfile
 from uuid import uuid4
 
 from pipeline import aws_backend
@@ -26,7 +26,11 @@ def run_workspace(layer, config, item, partition_day):
 def run_dbt(config, state, run_dir, variables, selection, *, report=False, target=None, environment=None):
     project = config.dbt_project_dir()
     target_dir = run_dir / "target"
-    variables = {**variables, "bronze_file": config.artifacts.bronze_file, "silver_files": config.artifacts.silver_files}
+    variables = {
+        **variables,
+        "bronze_file": config.artifacts.bronze_file,
+        "silver_files": config.artifacts.silver_files,
+    }
     spill = run_dir / "spill"
     spill.mkdir(exist_ok=True)
     env = {
@@ -40,15 +44,24 @@ def run_dbt(config, state, run_dir, variables, selection, *, report=False, targe
     }
     env.setdefault("DBT_SEND_ANONYMOUS_USAGE_STATS", "false")
     try:
-        subprocess.run([
-            os.environ.get("DBT_EXECUTABLE", "dbt"), "build",
-            "--project-dir", str(project),
-            "--profiles-dir", str(project),
-            "--target-path", str(target_dir),
-            "--vars", json.dumps(variables),
-            *(["--target", target] if target else []),
-            *selection,
-        ], check=True, env=env)
+        subprocess.run(
+            [
+                os.environ.get("DBT_EXECUTABLE", "dbt"),
+                "build",
+                "--project-dir",
+                str(project),
+                "--profiles-dir",
+                str(project),
+                "--target-path",
+                str(target_dir),
+                "--vars",
+                json.dumps(variables),
+                *(["--target", target] if target else []),
+                *selection,
+            ],
+            check=True,
+            env=env,
+        )
     finally:
         template = project / "charts" / "quality.yml"
         charts_config = project / "dbt_charts.yml"
@@ -73,7 +86,9 @@ def build_silver(customers, config, item, partition_day, *, bronze_path=None, up
     if item.silver_selector is not None:
         selection.extend(["--select", item.silver_selector])
     run_dbt(
-        config, state, run_dir,
+        config,
+        state,
+        run_dir,
         {"input_path": staged.as_posix(), "output_path": output.as_posix(), "input_kind": input_kind},
         selection,
         report=True,
@@ -85,7 +100,5 @@ def build_silver(customers, config, item, partition_day, *, bronze_path=None, up
             raise RuntimeError(f"Silver models did not produce {parquet.name}.")
         if upload and config.aws is not None:
             prefix = f"silver/{item.object_id}"
-            aws_backend.upload_partition_file(
-                config.aws, config.tenant_id, partition_day, f"{prefix}/{table}", parquet
-            )
+            aws_backend.upload_partition_file(config.aws, config.tenant_id, partition_day, f"{prefix}/{table}", parquet)
     return str(output)
