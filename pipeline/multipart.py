@@ -24,14 +24,12 @@ def upload_parts(client, bucket, key, upload_id, file, total, part_size):
             while remaining:
                 chunk = file.read(min(COPY_CHUNK, remaining))
                 if not chunk:
-                    raise IOError("Unexpected end of the multipart source.")
+                    raise OSError("Unexpected end of the multipart source.")
                 part.write(chunk)
                 remaining -= len(chunk)
             part.seek(0)
             number = len(parts) + 1
-            result = client.upload_part(
-                Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=number, Body=part
-            )
+            result = client.upload_part(Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=number, Body=part)
         evidence = {key: value for key, value in result.items() if key.startswith("Checksum")}
         parts.append({"PartNumber": number, "ETag": result["ETag"], **evidence})
     return parts
@@ -39,14 +37,15 @@ def upload_parts(client, bucket, key, upload_id, file, total, part_size):
 
 def put_multipart(client, bucket, key, file, total, content_type, metadata):
     part_size = choose_part_size(total)
-    response = client.create_multipart_upload(
-        Bucket=bucket, Key=key, ContentType=content_type, Metadata=metadata
-    )
+    response = client.create_multipart_upload(Bucket=bucket, Key=key, ContentType=content_type, Metadata=metadata)
     upload_id = response["UploadId"]
     try:
         parts = upload_parts(client, bucket, key, upload_id, file, total, part_size)
         client.complete_multipart_upload(
-            Bucket=bucket, Key=key, UploadId=upload_id, MultipartUpload={"Parts": parts},
+            Bucket=bucket,
+            Key=key,
+            UploadId=upload_id,
+            MultipartUpload={"Parts": parts},
             IfNoneMatch="*",
         )
     except BaseException:

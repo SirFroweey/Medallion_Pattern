@@ -1,10 +1,10 @@
 """Persist normalized pages on a volume shared by gateway replicas."""
 
-from datetime import datetime, timezone
 import json
-from pathlib import Path
 import re
 import shutil
+from datetime import UTC, datetime
+from pathlib import Path
 from struct import Struct
 from uuid import uuid4
 
@@ -38,7 +38,7 @@ class SnapshotStore:
                 "scope": scope,
                 "authoritative": authoritative,
                 "total": total,
-                "expires": datetime.now(timezone.utc).timestamp() + self.ttl_seconds,
+                "expires": datetime.now(UTC).timestamp() + self.ttl_seconds,
             }
             (batch_dir / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
         except Exception:
@@ -52,7 +52,7 @@ class SnapshotStore:
         batch_dir = self.root / snapshot
         try:
             metadata = json.loads((batch_dir / "metadata.json").read_text(encoding="utf-8"))
-            if metadata["scope"] != scope or metadata["expires"] <= datetime.now(timezone.utc).timestamp():
+            if metadata["scope"] != scope or metadata["expires"] <= datetime.now(UTC).timestamp():
                 raise SnapshotExpired
             total = metadata["total"]
             stop = min(offset + limit, total)
@@ -65,13 +65,15 @@ class SnapshotStore:
         except FileNotFoundError as error:
             raise SnapshotExpired from error
         return {
-            "snapshot": snapshot, "rows": rows, "total": total,
+            "snapshot": snapshot,
+            "rows": rows,
+            "total": total,
             "nextOffset": stop if stop < total else None,
             "authoritative": metadata.get("authoritative", False),
         }
 
     def remove_expired(self):
-        now = datetime.now(timezone.utc).timestamp()
+        now = datetime.now(UTC).timestamp()
         for batch_dir in self.root.iterdir():
             if not SNAPSHOT_ID.fullmatch(batch_dir.name) or not batch_dir.is_dir():
                 continue

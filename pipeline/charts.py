@@ -30,11 +30,23 @@ def board_key(tenant_id, object_id, layer):
 
 def render_board(target_dir):
     output = target_dir / "quality.html"
-    subprocess.run([
-        os.environ.get("DCT_EXECUTABLE", "dct"), "render", str(target_dir / "quality.yml"),
-        "--project-dir", str(target_dir), "--cache", str(target_dir / "charts.duckdb"),
-        "--format", "html", "--output", str(output),
-    ], check=True, timeout=RENDER_TIMEOUT_SECONDS)
+    subprocess.run(
+        [
+            os.environ.get("DCT_EXECUTABLE", "dct"),
+            "render",
+            str(target_dir / "quality.yml"),
+            "--project-dir",
+            str(target_dir),
+            "--cache",
+            str(target_dir / "charts.duckdb"),
+            "--format",
+            "html",
+            "--output",
+            str(output),
+        ],
+        check=True,
+        timeout=RENDER_TIMEOUT_SECONDS,
+    )
     return output.read_bytes()
 
 
@@ -48,7 +60,11 @@ def publish_board(config, item, layer, target_dir):
         body = render_board(target_dir)
         with s3_client() as client:
             LakeStore(client, config.aws.bucket).put(
-                key, body, "text/html; charset=utf-8", digest=sha256(body).hexdigest(), immutable=False,
+                key,
+                body,
+                "text/html; charset=utf-8",
+                digest=sha256(body).hexdigest(),
+                immutable=False,
             )
     except Exception as error:
         print(f"Quality board was not published: {error!r}")

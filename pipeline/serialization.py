@@ -1,9 +1,9 @@
 """Serialize database values at the Raw boundary without losing precision."""
 
+import json
 from base64 import b64encode
 from datetime import date, time, timedelta
 from decimal import Decimal
-import json
 from uuid import UUID
 
 
@@ -19,8 +19,12 @@ def encode_sql_value(value):
 
 def raw_json(value, *, indent=None):
     return json.dumps(
-        value, default=encode_sql_value, indent=indent, sort_keys=True,
-        ensure_ascii=False, allow_nan=False,
+        value,
+        default=encode_sql_value,
+        indent=indent,
+        sort_keys=True,
+        ensure_ascii=False,
+        allow_nan=False,
     )
 
 

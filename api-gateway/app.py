@@ -1,9 +1,9 @@
 """Internal HTTP interface for configured upstream API integrations."""
 
-from functools import partial
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 

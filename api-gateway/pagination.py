@@ -17,7 +17,8 @@ def query_int(query, name, default=None):
 
 def filter_rows(rows, *, customer_id, order_id):
     return (
-        row for row in rows
+        row
+        for row in rows
         if (customer_id is None or row["customer_id"] == customer_id)
         and (order_id is None or row["order_id"] == order_id)
     )

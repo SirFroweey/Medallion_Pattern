@@ -27,14 +27,19 @@ def dbt_dag_id(config, layer):
 def entity_asset(config, item):
     """The asset an entity's Silver build updates once its tests pass, and its consumer DAG waits on."""
     tenant = config.tenant_id
-    return Asset(name=f"{tenant}_{item.object_id}", uri=f"s3://{config.aws.bucket}/{silver_release_key(tenant, item.object_id)}")
+    return Asset(
+        name=f"{tenant}_{item.object_id}", uri=f"s3://{config.aws.bucket}/{silver_release_key(tenant, item.object_id)}"
+    )
 
 
 def trigger_layer(config, layer, batch):
     """Start the next layer's DAG with this batch. A retry finds the run it already started."""
     return TriggerDagRunOperator(
-        task_id=f"trigger_dbt_{layer}", trigger_dag_id=dbt_dag_id(config, layer), conf=batch,
-        trigger_run_id=f"{{{{ dag.dag_id }}}}__{{{{ run_id }}}}", skip_when_already_exists=True,
+        task_id=f"trigger_dbt_{layer}",
+        trigger_dag_id=dbt_dag_id(config, layer),
+        conf=batch,
+        trigger_run_id="{{ dag.dag_id }}__{{ run_id }}",
+        skip_when_already_exists=True,
     )
 
 
@@ -168,7 +173,9 @@ class AwsConsumerDag(DagBlueprint):
 
 def build_aws_dags(config):
     blueprints = [
-        AwsExtractDag(config), AwsDbtBronzeDag(config), AwsDbtSilverDag(config),
+        AwsExtractDag(config),
+        AwsDbtBronzeDag(config),
+        AwsDbtSilverDag(config),
         *(AwsConsumerDag(config, item) for item in config.objects),
     ]
     return tuple(blueprint.build() for blueprint in blueprints)

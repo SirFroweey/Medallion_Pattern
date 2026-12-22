@@ -108,7 +108,9 @@ class TenantConfig(BaseModel):
             if self.queries.athena is None:
                 raise ValueError("The lakehouse pipeline needs queries.athena for the consumer's Silver reads.")
             if any(item.transform_engine != "dbt" for item in self.objects):
-                raise ValueError("The lakehouse builds Silver with dbt on Athena; python and pandas engines are local only.")
+                raise ValueError(
+                    "The lakehouse builds Silver with dbt on Athena; python and pandas engines are local only."
+                )
         return self
 
     @property
@@ -175,7 +177,13 @@ def read_tenant_config(path):
         }
     if "objects" not in raw and "source" in raw:
         raw["objects"] = [
-            {"objectId": "customer_orders", "source": raw["source"], "goldTable": "customer_summary", "goldLedger": "applied_batches", "dbtStateScope": "tenant"}
+            {
+                "objectId": "customer_orders",
+                "source": raw["source"],
+                "goldTable": "customer_summary",
+                "goldLedger": "applied_batches",
+                "dbtStateScope": "tenant",
+            }
         ]
     for item in raw.get("objects", []):
         if "publishGold" in item:

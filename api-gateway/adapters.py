@@ -1,8 +1,8 @@
 """Provider adapters return rows plus evidence about snapshot completeness."""
 
-from dataclasses import dataclass
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit

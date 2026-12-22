@@ -1,7 +1,7 @@
 """Source system -> Raw: land one entity's extracted rows in the lake as newline-delimited JSON."""
 
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from hashlib import sha256
 
 from pipeline.aws_backend import aws_client
@@ -36,14 +36,19 @@ def land_raw(config, object_id, partition_day, extraction_id):
     with aws_client("s3") as client:
         lake = LakeStore(client, config.aws.bucket)
         if lake.head(key) is None:
-            captured_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+            captured_at = datetime.now(UTC).isoformat(timespec="microseconds")
             source = build_source(item.source, config.read_sql, item.bronze_columns, config.queries.extract)
             batch = source.read_batch()
             try:
                 with closing(batch.rows):
-                    lake.put_records(key, batch.rows, metadata={
-                        "captured-at": captured_at, "authoritative": str(batch.authoritative).lower(),
-                    })
+                    lake.put_records(
+                        key,
+                        batch.rows,
+                        metadata={
+                            "captured-at": captured_at,
+                            "authoritative": str(batch.authoritative).lower(),
+                        },
+                    )
             except ArtifactConflict:
                 # A concurrent attempt may already have committed the canonical Raw snapshot.
                 if lake.head(key) is None:

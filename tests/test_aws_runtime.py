@@ -99,10 +99,15 @@ class AwsDagTests(unittest.TestCase):
         self.dags = {dag.dag_id: dag for dag in build_aws_dags(CONFIG)}
 
     def test_every_layer_has_its_dag_and_hands_off_after_its_entities(self):
-        self.assertEqual(set(self.dags), {
-            "aws_demo_extract", "aws_demo_dbt_bronze", "aws_demo_dbt_silver",
-            "aws_demo_customer_orders_consumer",
-        })
+        self.assertEqual(
+            set(self.dags),
+            {
+                "aws_demo_extract",
+                "aws_demo_dbt_bronze",
+                "aws_demo_dbt_silver",
+                "aws_demo_customer_orders_consumer",
+            },
+        )
         for dag_id, task_id, trigger in (
             ("aws_demo_extract", "extract", "trigger_dbt_bronze"),
             ("aws_demo_dbt_bronze", "dbt_build", "trigger_dbt_silver"),

@@ -2,9 +2,8 @@
 
 from pathlib import Path
 
-
 from pipeline import aws_backend
-from pipeline.dbt_runner import run_workspace, run_dbt
+from pipeline.dbt_runner import run_dbt, run_workspace
 
 
 def materialize_bronze(raw_reference, config, item, partition_day, *, input_format="array"):
@@ -17,10 +16,16 @@ def materialize_bronze(raw_reference, config, item, partition_day, *, input_form
         aws_backend.download_object(raw_reference, source_path)
 
     run_dbt(
-        config, bronze_state, run_dir,
-        {"input_path": source_path.as_posix(), "output_path": output.as_posix(),
-         "input_format": input_format, "input_is_empty": source_path.stat().st_size == 0,
-         "bronze_columns": item.bronze_columns.model_dump()},
+        config,
+        bronze_state,
+        run_dir,
+        {
+            "input_path": source_path.as_posix(),
+            "output_path": output.as_posix(),
+            "input_format": input_format,
+            "input_is_empty": source_path.stat().st_size == 0,
+            "bronze_columns": item.bronze_columns.model_dump(),
+        },
         ["--select", item.bronze_model],
     )
 

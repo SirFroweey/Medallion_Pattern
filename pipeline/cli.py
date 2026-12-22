@@ -1,7 +1,7 @@
 """Run a tenant's customer orders pipeline without Airflow."""
 
 import argparse
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from pipeline.config import read_tenant_config, tenant_config_paths
 from pipeline.extract import extract
@@ -13,7 +13,7 @@ def main():
     configs = tenant_config_paths()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tenant", default="demo", choices=configs)
-    parser.add_argument("--partition-date", type=date.fromisoformat, default=datetime.now(timezone.utc).date())
+    parser.add_argument("--partition-date", type=date.fromisoformat, default=datetime.now(UTC).date())
     parser.add_argument("--object", help="Run one object. Defaults to all configured objects.")
     args = parser.parse_args()
     config = read_tenant_config(configs[args.tenant])

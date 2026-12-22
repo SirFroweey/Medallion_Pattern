@@ -4,7 +4,6 @@ from pipeline.aws_dags import build_aws_dags
 from pipeline.config import read_tenant_config, tenant_config_paths
 from pipeline.local_dags import LocalCustomerDag
 
-
 registered_dags = {}
 for config_path in tenant_config_paths().values():
     config = read_tenant_config(config_path)

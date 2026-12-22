@@ -14,7 +14,6 @@ from pipeline.silver_consumer import load_silver
 from pipeline.silver_release import publish_release
 from pipeline.sources import render_query
 
-
 AWS_CONFIG = ROOT / "aws" / "tenants" / "aws_demo" / "config.json"
 
 
@@ -24,8 +23,12 @@ def run(value):
 
 def customer(customer_id, spent=0):
     return {
-        "customer_id": customer_id, "name": "A", "email": "a@example.com", "address": "A St",
-        "total_spent": spent, "order_count": 1 if spent else 0,
+        "customer_id": customer_id,
+        "name": "A",
+        "email": "a@example.com",
+        "address": "A St",
+        "total_spent": spent,
+        "order_count": 1 if spent else 0,
     }
 
 
@@ -50,9 +53,11 @@ class MemoryS3:
         return {"Body": io.BytesIO(self.objects[Key])}
 
     def get_paginator(self, _):
-        return SimpleNamespace(paginate=lambda Bucket, Prefix: [
-            {"Contents": [{"Key": key} for key in sorted(self.objects) if key.startswith(Prefix)]}
-        ])
+        return SimpleNamespace(
+            paginate=lambda Bucket, Prefix: [
+                {"Contents": [{"Key": key} for key in sorted(self.objects) if key.startswith(Prefix)]}
+            ]
+        )
 
 
 class FakeSilver:
@@ -214,7 +219,10 @@ class GoldTests(unittest.TestCase):
     def publish(self, rows, *, authoritative=False, sequence="2"):
         self.cursor.execute.reset_mock()
         return publish_snapshot(
-            self.config, self.item, [rows] if rows else [], authoritative=authoritative,
+            self.config,
+            self.item,
+            [rows] if rows else [],
+            authoritative=authoritative,
             delivery=GoldDelivery({run(1): 1}, sequence),
         )
 
@@ -257,10 +265,12 @@ class GoldTests(unittest.TestCase):
     def test_query_rendering_quotes_identifiers_and_values(self):
         sql = render_query(
             "SELECT * FROM {table} FOR VERSION AS OF {version} WHERE id IN ({ids}) AND x = {value}",
-            identifiers={"table": "lake_t.silver_customers"}, literals={"version": 12, "ids": ["a", "b"], "value": "it's"},
+            identifiers={"table": "lake_t.silver_customers"},
+            literals={"version": 12, "ids": ["a", "b"], "value": "it's"},
         )
         self.assertEqual(
-            sql, """SELECT * FROM "lake_t"."silver_customers" FOR VERSION AS OF 12 WHERE id IN ('a', 'b') AND x = 'it''s'"""
+            sql,
+            """SELECT * FROM "lake_t"."silver_customers" FOR VERSION AS OF 12 WHERE id IN ('a', 'b') AND x = 'it''s'""",
         )
         with self.assertRaises(ValueError):
             render_query("SELECT {unknown}", literals={"value": "x"})

@@ -46,15 +46,20 @@ def load_runs(lake, config, item, release, runs):
         config.read_sql(config.queries.athena.unload_silver),
         identifiers={"silver_table": silver_table(config)},
         literals={
-            "snapshot_id": release.snapshot_id, "object_id": item.object_id,
-            "silver_run_ids": list(runs), "destination": lake.uri(prefix),
+            "snapshot_id": release.snapshot_id,
+            "object_id": item.object_id,
+            "silver_run_ids": list(runs),
+            "destination": lake.uri(prefix),
         },
     )
     pipeline = config.aws.assetPipeline
     aws_backend.run_query(config.aws, sql, timeout_seconds=pipeline.queryTimeoutSeconds)
     return publish_snapshot(
-        config, item, chunks(lake.iter_gzip_json_lines(prefix), pipeline.batchSize),
-        authoritative=False, delivery=GoldDelivery(runs, release.committed_at),
+        config,
+        item,
+        chunks(lake.iter_gzip_json_lines(prefix), pipeline.batchSize),
+        authoritative=False,
+        delivery=GoldDelivery(runs, release.committed_at),
     )
 
 
