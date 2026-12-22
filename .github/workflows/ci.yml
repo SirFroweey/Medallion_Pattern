@@ -37,7 +37,7 @@ jobs:
         run: uv sync --frozen --group aws --group charts
       - run: echo "DCT_EXECUTABLE=$PWD/.venv/bin/dct" >> "$GITHUB_ENV"
       - run: uv run --frozen pytest --cov --cov-report=term --cov-report=xml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: coverage
           path: coverage.xml
