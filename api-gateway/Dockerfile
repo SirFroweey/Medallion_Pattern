@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.15-slim
 WORKDIR /app
 COPY app.py adapters.py constants.py pagination.py snapshot_store.py dummyjson_adapter.py providers.json demo_rows.json ./
 COPY integrations/ ./integrations/
