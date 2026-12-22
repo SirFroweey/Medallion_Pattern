@@ -1,0 +1,100 @@
+{
+  "severityActions": {
+    "low": "allow",
+    "medium": "warn",
+    "high": "ask"
+  },
+  "report": {"maxFindings": 8},
+  "gitHook": {
+    "blockAt": "high",
+    "overrideEnv": "QUALITY_GATE_ALLOW_HIGH"
+  },
+  "paths": {
+    "python": ["*.py"],
+    "exclude": [".venv/**", "venv/**", "data/**", ".git/**", "**/__pycache__/**"],
+    "constantsModules": [
+      "pipeline/constants.py",
+      "pipeline/messages.py",
+      "api-gateway/constants.py",
+      "api-gateway/messages.py",
+      "tools/quality_gate/messages.py",
+      "tools/quality_gate/config.py",
+      "tools/quality_gate/constants.py"
+    ]
+  },
+  "complexity": {
+    "functionComplexity": {"medium": 10, "high": 15},
+    "nestingDepth": {"medium": 4, "high": 5},
+    "complexityDelta": {"medium": 6, "high": 15},
+    "changedLines": {"medium": 120, "high": 300}
+  },
+  "srp": {
+    "functionLines": {"medium": 50, "high": 80},
+    "parameters": {"medium": 6, "high": 9},
+    "classMethods": {"medium": 12, "high": 20},
+    "moduleLines": {"medium": 300, "high": 500},
+    "conjunctionNameSeverity": "low"
+  },
+  "dry": {
+    "severity": "medium",
+    "minStatements": 5,
+    "minFunctionLines": 4,
+    "scanRoots": ["pipeline", "api-gateway", "dags", "tools"],
+    "exclude": ["tests/**"]
+  },
+  "constants": {
+    "severity": "low",
+    "minLiteralLength": 4,
+    "minLiteralRepeats": 3,
+    "allowedNumbers": [-1, 0, 1, 2, 10, 100, 1000],
+    "exclude": ["tests/**"]
+  },
+  "models": {
+    "dataclassSeverity": "low"
+  },
+  "coupling": {
+    "fanOut": {"medium": 8, "high": 12},
+    "compositionRoots": [
+      "tools/quality_gate/gate.py", "tools/quality_gate/claude_hook.py", "tools/quality_gate/commit_check.py",
+      "tools/quality_gate/__main__.py", "pipeline/cli.py", "pipeline/aws_dags.py", "pipeline/local_dags.py",
+      "dags/*.py", "tests/**"
+    ],
+    "wildcardImportSeverity": "medium",
+    "circularImportSeverity": "medium",
+    "globalStatementSeverity": "low",
+    "layerViolationSeverity": "high",
+    "layers": [
+      {
+        "name": "pure domain (contracts, transforms, serialization, query config)",
+        "modules": ["pipeline/contracts.py", "pipeline/transforms.py", "pipeline/serialization.py", "pipeline/query_config.py"],
+        "forbiddenImports": [
+          "psycopg", "duckdb", "boto3", "botocore", "airflow", "sqlite3", "subprocess", "requests", "urllib.request",
+          "pipeline.aws_backend", "pipeline.lake_store", "pipeline.sources", "pipeline.gold", "pipeline.parquet"
+        ]
+      },
+      {
+        "name": "pipeline library (Airflow stays in the DAG modules)",
+        "modules": ["pipeline/*.py"],
+        "except": ["pipeline/aws_dags.py", "pipeline/local_dags.py", "pipeline/dag_blueprint.py"],
+        "forbiddenImports": ["airflow"]
+      }
+    ]
+  },
+  "pii": {
+    "blockedPaths": [
+      ".env", ".env.*", "**/.env", "data/**", "**/*.csv", "**/*.parquet", "**/*.jsonl",
+      "**/*.db", "**/*.sqlite", "**/*.sqlite3", "**/*.duckdb", "**/*.xlsx"
+    ],
+    "allowedPaths": [".env.example", "**/.env.example"],
+    "scanExempt": ["uv.lock", "**/*.lock", "**/package-lock.json"],
+    "dataQueryCommands": ["psql", "sqlite3", "duckdb", "mysql", "aws athena", "aws s3 cp", "pg_dump"],
+    "allowEmails": ["noreply@anthropic.com", "git@github.com", "git@gitlab.com", "git@bitbucket.org"],
+    "allowEmailDomains": [
+      "example.com", "example.org", "example.net", "example", "test", "invalid", "localhost",
+      "users.noreply.github.com"
+    ],
+    "detectors": ["email", "phone", "ssn", "creditCard", "iban"],
+    "maxScanBytes": 2000000,
+    "fileSuppressMarker": "pii-ok"
+  }
+}

@@ -74,6 +74,35 @@ The board shows test counts and details. dbt’s raw test artifacts remain under
 
 On AWS, the dbt DAGs render these boards and store them in S3. `make charts TENANT=aws_demo` downloads the latest ones. See [Quality boards](aws/README.md#quality-boards).
 
-## Verification
+## Development
 
-`python -m unittest discover -s tests` runs the regression suite. Run it with the project dependencies installed. If dbt is on PATH or `DBT_EXECUTABLE` is set, it also runs the SQLite-to-dbt integration test without PostgreSQL or AWS services. The boto3, Airflow DAG and chart rendering checks run when boto3, Airflow (Linux or macOS) and `DCT_EXECUTABLE` are available.
+The project uses [uv](https://docs.astral.sh/uv/). `pyproject.toml` is the only dependency list you edit, and `uv.lock` pins the full tree. The Docker images install `requirements*.txt` files, which `tools/sync_requirements.py` generates from `pyproject.toml`. A pre-commit hook regenerates them, and a test fails if they are stale.
+
+```sh
+make install     # uv sync: creates .venv with the dev and dbt groups
+make hooks       # installs the pre-commit hooks
+make check       # what CI runs: every hook, mypy, tests with coverage
+make help        # every target
+```
+
+On Windows, install make with `winget install ezwinports.make` and run it from Git Bash. Each target is also a plain command you can run directly, for example `uv run pytest`.
+
+| Tool | Configuration | What it enforces |
+| --- | --- | --- |
+| ruff | `pyproject.toml` | Lint (E, W, F, I, N, UP, B, C4, SIM, RET, PTH) and formatting |
+| mypy | `pyproject.toml` | Types, with the Pydantic plugin |
+| pytest and coverage | `pyproject.toml` | The test suite and a coverage floor that only ratchets up |
+| pre-commit | `.pre-commit-config.yaml` | File hygiene, private keys, gitleaks secret scan, ruff, mypy, quality gate |
+| [Quality gate](tools/quality_gate/README.md) | `quality-gate.json` | LOW/MEDIUM/HIGH change complexity with guardrails; single responsibility, DRY, constants, Pydantic models and coupling rules; PII guardrails for Claude Code and commits |
+| GitHub Actions | `.github/workflows/ci.yml` | The hooks, the tests, and the Docker demo end to end |
+| Dependabot | `.github/dependabot.yml` | Weekly action and package updates, monthly base images |
+
+The test suite runs without PostgreSQL or AWS services. Under `uv run`, the dbt integration tests use the virtual environment's dbt. The boto3, chart rendering and Airflow DAG checks run when boto3, `DCT_EXECUTABLE` and Airflow (Linux or macOS) are available. CI provides the first two.
+
+### Code conventions
+
+- Put user-facing strings in a `messages.py` module, other constants in a `constants.py` module, and tunables in config files.
+- Write data models, configuration and boundary payloads as Pydantic models.
+- Keep infrastructure (databases, AWS, Airflow) out of the domain modules.
+
+The quality gate checks every change against these conventions; see its [rules](tools/quality_gate/README.md).
