@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint, types and quality gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: pre-commit (ruff, mypy, gitleaks, file hygiene, quality gate)
+        run: uv run --frozen pre-commit run --all-files --show-diff-on-failure
+
+  test:
+    name: Tests and coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install with the AWS and chart groups, so their tests run instead of skipping
+        run: uv sync --frozen --group aws --group charts
+      - run: echo "DCT_EXECUTABLE=$PWD/.venv/bin/dct" >> "$GITHUB_ENV"
+      - run: uv run --frozen pytest --cov --cov-report=term --cov-report=xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+
+  demo:
+    name: Docker demo end to end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Throwaway database login for this run
+        run: |
+          {
+            echo "POSTGRES_USER=ci"
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
+          } > .env
+      - run: docker compose run --build --rm pipeline --tenant demo
+      - name: Gold holds the two seeded customers
+        run: |
+          actual=$(docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d demo -tA -F, -c "SELECT customer_id, order_count, total_spent FROM gold.customer_summary ORDER BY customer_id;"')
+          expected=$(printf '1,2,4000\n2,0,0')
+          echo "$actual"
+          test "$actual" = "$expected"
+      - if: always()
+        run: docker compose down -v

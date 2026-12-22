@@ -1,0 +1,95 @@
+[project]
+name = "customer-orders-pipeline"
+version = "0.1.0"
+description = "Multi-tenant customer orders pipeline: SQL or API sources through Raw, Bronze and Silver to a PostgreSQL Gold summary."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pandas==2.3.3",
+    "duckdb==1.4.3",
+    "psycopg[binary]==3.2.13",
+    "pydantic>=2.11,<3",
+]
+
+[dependency-groups]
+aws = ["boto3>=1.40,<2"]
+dbt = ["dbt-core>=1.12,<1.13", "dbt-duckdb==1.11.1", "duckdb==1.4.3"]
+dbt-aws = ["dbt-athena==1.11.3"]
+charts = ["dbt-charts==0.13.0"]
+dev = [
+    "pytest>=8.4",
+    "pytest-cov>=7.0",
+    "ruff>=0.14",
+    "mypy>=1.18",
+    "pre-commit>=4.3",
+    "pandas-stubs>=2.3",
+]
+
+# The Docker images install these files. tools/sync_requirements.py writes them from the lists above,
+# and a pre-commit hook keeps them current, so edit dependencies here only.
+[tool.requirements-sync.files]
+"requirements.txt" = "project"
+"requirements-aws.txt" = "aws"
+"requirements-dbt.txt" = "dbt"
+"requirements-dbt-aws.txt" = "dbt-aws"
+"requirements-charts.txt" = "charts"
+
+[tool.uv]
+package = false
+default-groups = ["dev", "dbt"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.coverage.run]
+source = ["pipeline", "tools"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+fail_under = 65
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["data", "tenants"]
+
+[tool.ruff.lint]
+# Core (E, W, F, I), then quality (N, UP, B, C4, SIM) and best practice (RET, PTH), per the team's pre-commit guide.
+select = ["E", "W", "F", "I", "N", "UP", "B", "C4", "SIM", "RET", "PTH"]
+ignore = [
+    "E501",    # the formatter owns line length
+    "SIM117",  # nested `with` reads better when the inner context depends on the outer one
+    "N818",    # exception names are public API (SnapshotExpired, ArtifactConflict)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+# Config models mirror the camelCase keys of tenants/*/config.json.
+"pipeline/{sources,aws_backend}.py" = ["N815"]
+# Test fakes copy boto3's own names (Key, Bucket, NoSuchKey).
+"tests/**" = ["N801", "N803"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pipeline", "tools"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["pipeline", "tools"]
+plugins = ["pydantic.mypy"]
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+
+[[tool.mypy.overrides]]
+module = ["tools.*"]
+disallow_untyped_defs = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
