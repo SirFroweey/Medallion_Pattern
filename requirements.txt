@@ -1,5 +1,5 @@
 # Generated from pyproject.toml by tools/sync_requirements.py. Edit pyproject.toml, not this file.
 pandas==2.3.3
-duckdb==1.4.3
+duckdb==2.0.1
 psycopg[binary]==3.2.13
 pydantic>=2.11,<3
