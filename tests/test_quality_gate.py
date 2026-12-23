@@ -1,8 +1,11 @@
+"""The quality gate: severity bands, design rules, PII detection, protected paths and the Claude hook replies."""
+
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
 from pydantic import ValidationError
 
 from tools.quality_gate import claude_hook, config, data_paths, gate, pii
@@ -24,116 +27,145 @@ def _branchy(name: str, branches: int) -> str:
     return f"def {name}(x):\n{body}    return x\n"
 
 
-def _rules(findings) -> set[str]:
-    return {f.rule for f in findings}
+def _rules(path, old, new):
+    return {f.rule for f in gate.review(path, old, new, SETTINGS)}
 
 
-class SeverityTests(unittest.TestCase):
-    def test_bands_must_be_ordered(self):
-        with self.assertRaises(ValidationError):
-            Bands(medium=10, high=5)
-
-    def test_no_findings_is_low(self):
-        self.assertEqual(overall([]), Severity.LOW)
+def _hook(**payload):
+    response = claude_hook.handle(HookEvent(**payload), SETTINGS)
+    return json.loads(response.to_json()) if response else {}
 
 
-class ComplexityTests(unittest.TestCase):
-    def test_new_branchy_function_is_high(self):
-        found = gate.review("pipeline/example.py", None, _branchy("route", 16), SETTINGS)
-        self.assertEqual(overall(found), Severity.HIGH)
-        self.assertIn("complexity.function", _rules(found))
-
-    def test_existing_complexity_that_does_not_grow_is_not_flagged(self):
-        source = _branchy("route", 16)
-        edited = source + "\n\ndef helper():\n    return None\n"
-        self.assertNotIn("complexity.function", _rules(gate.review("pipeline/example.py", source, edited, SETTINGS)))
-
-    def test_extracting_helpers_is_not_added_complexity(self):
-        body = "".join(f"    if x == {i}:\n        return {i}\n" for i in range(8))
-        old = f"def route(x):\n{body}    return x\n"
-        helpers = "".join(
-            f"def check_{i}(x):\n    if x == {i}:\n        return {i}\n    return None\n\n\n" for i in range(8)
-        )
-        found = gate.review("pipeline/example.py", old, helpers, SETTINGS)
-        self.assertNotIn("complexity.delta", _rules(found))
-
-    def test_growing_an_existing_file_is_rated_by_the_delta(self):
-        old = "def a():\n    return 1\n"
-        found = gate.review("pipeline/example.py", old, old + "\n\n" + _branchy("b", 11), SETTINGS)
-        self.assertIn("complexity.delta", _rules(found))
-        self.assertEqual(overall(found), Severity.MEDIUM)
+def _decision(**payload):
+    return _hook(**payload).get("hookSpecificOutput", {}).get("permissionDecision")
 
 
-class DesignTests(unittest.TestCase):
-    def test_too_many_parameters(self):
-        source = "def load(a, b, c, d, e, f):\n    return a\n"
-        self.assertIn("srp.parameters", _rules(gate.review("pipeline/x.py", None, source, SETTINGS)))
-
-    def test_conjunction_in_a_name_suggests_two_jobs(self):
-        source = "def load_" + "and_save(rows):\n    return rows\n"
-        self.assertIn("srp.conjunction-name", _rules(gate.review("pipeline/x.py", None, source, SETTINGS)))
-
-    def test_duplicate_function_body(self):
-        body = "    total = 0\n    for item in items:\n        total += item.price\n    return total\n"
-        source = f"def first(items):\n{body}\n\ndef second(items):\n{body}"
-        self.assertIn("dry.function", _rules(gate.review("pipeline/x.py", None, source, SETTINGS)))
-
-    def test_literals_belong_in_constants_modules(self):
-        source = 'TIMEOUT = 30\n\ndef f():\n    return ["tenant", "tenant", "tenant"]\n'
-        self.assertTrue(
-            {"constants.module-constant", "constants.repeated-string"}
-            <= _rules(gate.review("pipeline/x.py", None, source, SETTINGS))
-        )
-        self.assertEqual(gate.review("pipeline/constants.py", None, "TIMEOUT = 30\n", SETTINGS), [])
-
-    def test_new_dataclasses_are_nudged_toward_pydantic(self):
-        source = "from dataclasses import dataclass\n\n\n@dataclass\nclass Row:\n    id: int\n"
-        self.assertIn("models.dataclass", _rules(gate.review("pipeline/x.py", None, source, SETTINGS)))
-        self.assertNotIn("models.dataclass", _rules(gate.review("pipeline/x.py", source, source + "\n", SETTINGS)))
-
-    def test_pure_layer_must_not_import_infrastructure(self):
-        found = gate.review("pipeline/contracts.py", "import json\n", "import json\nimport psycopg\n", SETTINGS)
-        self.assertIn("coupling.layer", _rules(found))
-        self.assertEqual(overall(found), Severity.HIGH)
-
-    def test_airflow_stays_in_dag_modules(self):
-        self.assertIn("coupling.layer", _rules(gate.review("pipeline/gold.py", None, "import airflow\n", SETTINGS)))
-        self.assertNotIn(
-            "coupling.layer", _rules(gate.review("pipeline/local_dags.py", None, "import airflow\n", SETTINGS))
-        )
-
-    def test_wildcard_import(self):
-        self.assertIn("coupling.wildcard", _rules(gate.review("pipeline/x.py", None, "from os import *\n", SETTINGS)))
-
-    def test_excluded_paths_are_not_reviewed(self):
-        self.assertEqual(gate.review(".venv/lib/x.py", None, _branchy("f", 20), SETTINGS), [])
+# Severity
 
 
-class PiiTests(unittest.TestCase):
-    def kinds(self, text: str) -> str:
-        return pii.kinds(pii.scan(text, SETTINGS.pii))
+def test_bands_must_be_ordered():
+    with pytest.raises(ValidationError):
+        Bands(medium=10, high=5)
 
-    def test_detects_each_kind(self):
-        for text, kind in ((EMAIL, "email"), (CARD, "creditCard"), (SSN, "ssn"), (PHONE, "phone"), (IBAN, "iban")):
-            with self.subTest(kind=kind):
-                self.assertIn(kind, self.kinds(f"value: {text}"))
 
-    def test_synthetic_values_pass(self):
-        for text in (
-            "alice" + "@example.com",
-            "noreply" + "@anthropic.com",
-            "(415) 555-" + "0142",
-            "4111 1111 1111 1112",
-            "order 2026-12-05 cost 4000",
-            "version 3.2.13",
-        ):
-            with self.subTest(text=text):
-                self.assertEqual(self.kinds(text), "")
+def test_no_findings_is_low():
+    assert overall([]) == Severity.LOW
 
-    def test_marker_only_applies_when_asked(self):
-        line = f"{EMAIL}  # {SETTINGS.pii.file_suppress_marker}"
-        self.assertEqual(pii.scan(line, SETTINGS.pii, honor_marker=True), [])
-        self.assertTrue(pii.scan(line, SETTINGS.pii))
+
+# Complexity
+
+
+def test_new_branchy_function_is_high():
+    found = gate.review("pipeline/example.py", None, _branchy("route", 16), SETTINGS)
+    assert overall(found) == Severity.HIGH
+    assert "complexity.function" in {f.rule for f in found}
+
+
+def test_existing_complexity_that_does_not_grow_is_not_flagged():
+    source = _branchy("route", 16)
+    edited = source + "\n\ndef helper():\n    return None\n"
+    assert "complexity.function" not in _rules("pipeline/example.py", source, edited)
+
+
+def test_extracting_helpers_is_not_added_complexity():
+    body = "".join(f"    if x == {i}:\n        return {i}\n" for i in range(8))
+    old = f"def route(x):\n{body}    return x\n"
+    helpers = "".join(
+        f"def check_{i}(x):\n    if x == {i}:\n        return {i}\n    return None\n\n\n" for i in range(8)
+    )
+    assert "complexity.delta" not in _rules("pipeline/example.py", old, helpers)
+
+
+def test_growing_an_existing_file_is_rated_by_the_delta():
+    old = "def a():\n    return 1\n"
+    found = gate.review("pipeline/example.py", old, old + "\n\n" + _branchy("b", 11), SETTINGS)
+    assert "complexity.delta" in {f.rule for f in found}
+    assert overall(found) == Severity.MEDIUM
+
+
+# Design rules
+
+
+@pytest.mark.parametrize(
+    ("source", "rule"),
+    [
+        ("def load(a, b, c, d, e, f):\n    return a\n", "srp.parameters"),
+        ("def load_" + "and_save(rows):\n    return rows\n", "srp.conjunction-name"),
+        ("from os import *\n", "coupling.wildcard"),
+    ],
+    ids=["too-many-parameters", "conjunction-name", "wildcard-import"],
+)
+def test_design_rule_fires(source, rule):
+    assert rule in _rules("pipeline/x.py", None, source)
+
+
+def test_duplicate_function_body():
+    body = "    total = 0\n    for item in items:\n        total += item.price\n    return total\n"
+    source = f"def first(items):\n{body}\n\ndef second(items):\n{body}"
+    assert "dry.function" in _rules("pipeline/x.py", None, source)
+
+
+def test_literals_belong_in_constants_modules():
+    source = 'TIMEOUT = 30\n\ndef f():\n    return ["tenant", "tenant", "tenant"]\n'
+    assert {"constants.module-constant", "constants.repeated-string"} <= _rules("pipeline/x.py", None, source)
+    assert gate.review("pipeline/constants.py", None, "TIMEOUT = 30\n", SETTINGS) == []
+
+
+def test_new_dataclasses_are_nudged_toward_pydantic():
+    source = "from dataclasses import dataclass\n\n\n@dataclass\nclass Row:\n    id: int\n"
+    assert "models.dataclass" in _rules("pipeline/x.py", None, source)
+    assert "models.dataclass" not in _rules("pipeline/x.py", source, source + "\n")
+
+
+def test_pure_layer_must_not_import_infrastructure():
+    found = gate.review("pipeline/contracts.py", "import json\n", "import json\nimport psycopg\n", SETTINGS)
+    assert "coupling.layer" in {f.rule for f in found}
+    assert overall(found) == Severity.HIGH
+
+
+def test_airflow_stays_in_dag_modules():
+    assert "coupling.layer" in _rules("pipeline/gold.py", None, "import airflow\n")
+    assert "coupling.layer" not in _rules("pipeline/local_dags.py", None, "import airflow\n")
+
+
+def test_excluded_paths_are_not_reviewed():
+    assert gate.review(".venv/lib/x.py", None, _branchy("f", 20), SETTINGS) == []
+
+
+# PII detection
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [(EMAIL, "email"), (CARD, "creditCard"), (SSN, "ssn"), (PHONE, "phone"), (IBAN, "iban")],
+    ids=["email", "card", "ssn", "phone", "iban"],
+)
+def test_detects_each_kind(text, kind):
+    assert kind in pii.kinds(pii.scan(f"value: {text}", SETTINGS.pii))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "alice" + "@example.com",
+        "noreply" + "@anthropic.com",
+        "(415) 555-" + "0142",
+        "4111 1111 1111 1112",
+        "order 2026-12-05 cost 4000",
+        "version 3.2.13",
+    ],
+)
+def test_synthetic_values_pass(text):
+    assert pii.kinds(pii.scan(text, SETTINGS.pii)) == ""
+
+
+def test_marker_only_applies_when_asked():
+    line = f"{EMAIL}  # {SETTINGS.pii.file_suppress_marker}"
+    assert pii.scan(line, SETTINGS.pii, honor_marker=True) == []
+    assert pii.scan(line, SETTINGS.pii)
+
+
+# Not yet converted to plain pytest.
 
 
 class DataPathTests(unittest.TestCase):
