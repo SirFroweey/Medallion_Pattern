@@ -3,9 +3,11 @@
 import json
 import re
 import shutil
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from struct import Struct
+from typing import Any
 from uuid import uuid4
 
 OFFSET = Struct(">Q")
@@ -13,16 +15,16 @@ SNAPSHOT_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class SnapshotExpired(Exception):
-    pass
+    """The snapshot is unknown, expired or belongs to another query scope."""
 
 
 class SnapshotStore:
-    def __init__(self, root, ttl_seconds=120):
+    def __init__(self, root: str | Path, ttl_seconds: int = 120) -> None:
         self.root = Path(root)
         self.ttl_seconds = ttl_seconds
         self.root.mkdir(parents=True, exist_ok=True)
 
-    def create(self, rows, scope, *, authoritative=False):
+    def create(self, rows: Iterable[dict[str, Any]], scope: Mapping[str, Any], *, authoritative: bool = False) -> str:
         self.remove_expired()
         snapshot = uuid4().hex
         batch_dir = self.root / snapshot
@@ -46,7 +48,7 @@ class SnapshotStore:
             raise
         return snapshot
 
-    def read_page(self, snapshot, scope, offset, limit):
+    def read_page(self, snapshot: str, scope: Mapping[str, Any], offset: int, limit: int) -> dict[str, Any]:
         if not SNAPSHOT_ID.fullmatch(snapshot):
             raise SnapshotExpired
         batch_dir = self.root / snapshot
@@ -56,7 +58,7 @@ class SnapshotStore:
                 raise SnapshotExpired
             total = metadata["total"]
             stop = min(offset + limit, total)
-            rows = []
+            rows: list[Any] = []
             if offset < stop:
                 with (batch_dir / "index").open("rb") as index, (batch_dir / "rows.jsonl").open("rb") as data:
                     index.seek(offset * OFFSET.size)
@@ -72,7 +74,7 @@ class SnapshotStore:
             "authoritative": metadata.get("authoritative", False),
         }
 
-    def remove_expired(self):
+    def remove_expired(self) -> None:
         now = datetime.now(UTC).timestamp()
         for batch_dir in self.root.iterdir():
             if not SNAPSHOT_ID.fullmatch(batch_dir.name) or not batch_dir.is_dir():

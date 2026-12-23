@@ -1,32 +1,44 @@
 """Read Silver summaries and share one transactional Gold publisher."""
 
-from dataclasses import dataclass
+import logging
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import psycopg
+from pydantic import BaseModel, ConfigDict
 
 from pipeline.contracts import GoldCustomerRow, SilverCustomerRow
 from pipeline.parquet import iter_parquet_batches
 from pipeline.sources import render_extract_query, resolve_secret
 
+if TYPE_CHECKING:
+    from pipeline.config import ObjectConfig, ResourceConfig, TenantConfig
 
-@dataclass(frozen=True)
-class GoldDelivery:
+logger = logging.getLogger(__name__)
+Batches = Iterable[list[dict[str, Any]]]
+
+
+class GoldDelivery(BaseModel):
     """Silver runs to apply, with the rows each contributes, and the release they were read from."""
+
+    model_config = ConfigDict(frozen=True, strict=True)
 
     runs: dict[str, int]
     sequence: str
 
     @property
-    def row_count(self):
+    def row_count(self) -> int:
         return sum(self.runs.values())
 
 
-def read_local_summary(silver_path, query, filename, limits):
+def read_local_summary(
+    silver_path: str | Path, query: str, filename: str, limits: "ResourceConfig"
+) -> Iterator[list[dict[str, Any]]]:
     return iter_parquet_batches(Path(silver_path) / filename, query, limits)
 
 
-def read_gold_sql(config, item, filename):
+def read_gold_sql(config: "TenantConfig", item: "ObjectConfig", filename: str) -> str:
     return render_extract_query(
         config.read_sql(filename),
         {
@@ -36,13 +48,13 @@ def read_gold_sql(config, item, filename):
     )
 
 
-def bootstrap(connection, config, item):
+def bootstrap(connection: psycopg.Connection[Any], config: "TenantConfig", item: "ObjectConfig") -> None:
     with connection.transaction(), connection.cursor() as cursor:
         for filename in config.queries.gold.bootstrap:
             cursor.execute(read_gold_sql(config, item, filename))
 
 
-def applied_run_ids(config, item, run_ids):
+def applied_run_ids(config: "TenantConfig", item: "ObjectConfig", run_ids: list[str]) -> set[str]:
     """Which of these Silver runs the entity's Gold ledger already records."""
     with psycopg.connect(resolve_secret(config.gold_db_secret_name)) as connection:
         bootstrap(connection, config, item)
@@ -53,14 +65,16 @@ def applied_run_ids(config, item, run_ids):
             return {row[0] for row in cursor.fetchall()}
 
 
-def _newer_release_in_gold(cursor, config, item, delivery) -> bool:
+def _newer_release_in_gold(
+    cursor: psycopg.Cursor[Any], config: "TenantConfig", item: "ObjectConfig", delivery: GoldDelivery
+) -> bool:
     cursor.execute(read_gold_sql(config, item, config.queries.gold.last_sequence), (config.tenant_id,))
     row = cursor.fetchone()
     latest = row[0] if row else None
     return latest is not None and latest > delivery.sequence
 
 
-def _stage_batches(cursor, config, item, batches) -> int:
+def _stage_batches(cursor: psycopg.Cursor[Any], config: "TenantConfig", item: "ObjectConfig", batches: Batches) -> int:
     """Stage live rows and delete tombstoned customers; returns how many Silver rows were read."""
     queries = config.queries.gold
     cursor.execute(read_gold_sql(config, item, queries.create_stage))
@@ -83,7 +97,14 @@ def _stage_batches(cursor, config, item, batches) -> int:
     return seen
 
 
-def publish_snapshot(config, item, batches, *, authoritative, delivery=None):
+def publish_snapshot(
+    config: "TenantConfig",
+    item: "ObjectConfig",
+    batches: Batches,
+    *,
+    authoritative: bool,
+    delivery: GoldDelivery | None = None,
+) -> int:
     tenant_id = config.tenant_id
     queries = config.queries.gold
     with psycopg.connect(resolve_secret(config.gold_db_secret_name)) as connection:
@@ -92,7 +113,7 @@ def publish_snapshot(config, item, batches, *, authoritative, delivery=None):
             cursor.execute(read_gold_sql(config, item, queries.lock_tenant), (tenant_id,))
             if delivery is not None and _newer_release_in_gold(cursor, config, item, delivery):
                 # A newer release is already in Gold, so these rows may be out of date.
-                print("Gold already has a newer Silver release; nothing was loaded.")
+                logger.info("Gold already has a newer Silver release; nothing was loaded.")
                 return 0
 
             seen = _stage_batches(cursor, config, item, batches)
@@ -109,7 +130,7 @@ def publish_snapshot(config, item, batches, *, authoritative, delivery=None):
     return seen
 
 
-def load(silver_path, config, item, *, authoritative=False):
+def load(silver_path: str | Path, config: "TenantConfig", item: "ObjectConfig", *, authoritative: bool = False) -> int:
     summary = read_local_summary(
         silver_path,
         config.read_sql(config.queries.read_silver),

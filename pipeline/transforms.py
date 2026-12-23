@@ -1,14 +1,20 @@
 """Validate and normalize joined customer and order rows."""
 
+from collections.abc import Iterable, Iterator, Mapping
 from itertools import groupby, islice
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pandas as pd
 
 from pipeline.contracts import Customer, JoinedCustomerRow
 
+if TYPE_CHECKING:
+    from pipeline.config import TenantConfig
 
-def transform_customers(joined_rows):
+Row = dict[str, Any]
+
+
+def transform_customers(joined_rows: Iterable[Row]) -> list[Row]:
     """Build one record per customer, including distinct orders and totals."""
     # Sample input with a duplicate caused by an order with two line items:
     # [
@@ -24,10 +30,10 @@ def transform_customers(joined_rows):
             records[pk] = []
         records[pk].append(row)
 
-    output = []
+    output: list[Row] = []
     for pk, rows in records.items():
         primary_row = rows[0]
-        record = {
+        record: Row = {
             "customer_id": pk,
             "name": primary_row["name"],
             "email": primary_row["email"],
@@ -51,7 +57,7 @@ def transform_customers(joined_rows):
     return output
 
 
-def transform_customers_pandas(joined_rows):
+def transform_customers_pandas(joined_rows: list[Row]) -> list[Row]:
     """Produce the legacy record shape using pandas to organize the join."""
     parent_fields = ["customer_id", "name", "email", "address"]
     child_fields = ["order_id", "amount"]
@@ -68,7 +74,8 @@ def transform_customers_pandas(joined_rows):
         for customer_id, group in orders.groupby("customer_id", sort=False)
     }
 
-    output = parents.to_dict("records")
+    # The frame was built from string column names, so the records are keyed by str.
+    output = cast(list[Row], parents.to_dict("records"))
     for record in output:
         customer_orders = orders_by_customer.get(record["customer_id"], [])
         record["orders"] = customer_orders
@@ -77,7 +84,9 @@ def transform_customers_pandas(joined_rows):
     return output
 
 
-def transform_for_tenant(joined_rows, config, engine=None):
+def transform_for_tenant(
+    joined_rows: Iterable[Mapping[str, Any]], config: "TenantConfig", engine: str | None = None
+) -> list[Customer]:
     rows = [JoinedCustomerRow.model_validate(row).model_dump() for row in joined_rows]
     _check_consistent(rows)
     transform = (
@@ -88,7 +97,7 @@ def transform_for_tenant(joined_rows, config, engine=None):
     return [Customer.model_validate(record) for record in transform(rows)]
 
 
-def _check_consistent(rows):
+def _check_consistent(rows: list[Row]) -> None:
     """Duplicated join rows must agree: one set of customer fields per customer, one amount per order."""
     parents: dict[Any, tuple[Any, Any, Any]] = {}
     orders: dict[tuple[Any, Any], Any] = {}
@@ -103,7 +112,7 @@ def _check_consistent(rows):
             raise ValueError(f"Conflicting amounts for order {row['order_id']} in customer {customer_id}.")
 
 
-def transform_batches(rows, config, engine):
+def transform_batches(rows: Iterable[Row], config: "TenantConfig", engine: str | None) -> Iterator[Customer]:
     """Keep each customer intact across source pages."""
     limit = config.resources.batch_rows
     batch: list[dict[str, Any]] = []

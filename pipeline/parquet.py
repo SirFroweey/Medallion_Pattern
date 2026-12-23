@@ -1,12 +1,18 @@
 """Read Parquet through DuckDB in bounded batches with configurable spill."""
 
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
 import duckdb
 
+from pipeline.config import ResourceConfig
 
-def iter_parquet_batches(path, query, limits):
+
+def iter_parquet_batches(path: Path, query: str, limits: ResourceConfig) -> Iterator[list[dict[str, Any]]]:
     spill = path.parent / "spill"
     spill.mkdir(exist_ok=True)
-    settings = {
+    settings: dict[str, str | bool | int | float | list[str]] = {
         "memory_limit": limits.duckdb_memory,
         "threads": limits.duckdb_threads,
         "temp_directory": str(spill),
@@ -18,6 +24,6 @@ def iter_parquet_batches(path, query, limits):
             yield [dict(zip(columns, row, strict=True)) for row in rows]
 
 
-def iter_parquet_rows(path, query, limits):
+def iter_parquet_rows(path: Path, query: str, limits: ResourceConfig) -> Iterator[dict[str, Any]]:
     for batch in iter_parquet_batches(path, query, limits):
         yield from batch

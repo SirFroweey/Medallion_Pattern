@@ -1,35 +1,20 @@
+"""The lakehouse consumer's Silver to Gold loads: each released Silver run lands in Gold exactly once."""
+
 import gzip
 import io
 import json
 import re
-import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from pipeline.config import ROOT, TENANTS, read_tenant_config
-from pipeline.gold import GoldDelivery, publish_snapshot, read_gold_sql
+import pytest
+
+from pipeline.config import read_tenant_config
 from pipeline.lakehouse_dbt import silver_run_id
 from pipeline.silver_consumer import load_silver
 from pipeline.silver_release import publish_release
-from pipeline.sources import render_query
-
-AWS_CONFIG = ROOT / "aws" / "tenants" / "aws_demo" / "config.json"
-
-
-def run(value):
-    return f"{value:032x}"
-
-
-def customer(customer_id, spent=0):
-    return {
-        "customer_id": customer_id,
-        "name": "A",
-        "email": "a@example.com",
-        "address": "A St",
-        "total_spent": spent,
-        "order_count": 1 if spent else 0,
-    }
+from tests.samples import AWS_CONFIG, customer, run
 
 
 class MemoryS3:
@@ -117,22 +102,15 @@ class MemoryGold:
         return len(rows)
 
 
-class ConsumerTests(unittest.TestCase):
-    def setUp(self):
+class Lakehouse:
+    """The aws_demo tenant wired to in-memory S3, Athena and Gold."""
+
+    def __init__(self):
         self.config = read_tenant_config(AWS_CONFIG)
         self.item = self.config.objects[0]
         self.s3 = MemoryS3()
         self.silver = FakeSilver(self.s3)
         self.gold = MemoryGold()
-        for active in (
-            patch("pipeline.aws_backend.aws_client", side_effect=lambda _: nullcontext(self.s3)),
-            patch("pipeline.aws_backend.read_query", side_effect=self.silver.read_query),
-            patch("pipeline.aws_backend.run_query", side_effect=self.silver.run_query),
-            patch("pipeline.silver_consumer.applied_run_ids", side_effect=self.gold.applied),
-            patch("pipeline.silver_consumer.publish_snapshot", side_effect=self.gold.publish),
-        ):
-            active.start()
-            self.addCleanup(active.stop)
 
     def release(self):
         publish_release(self.config, self.item)
@@ -140,137 +118,84 @@ class ConsumerTests(unittest.TestCase):
     def load(self):
         return load_silver(self.config, self.item)
 
-    def test_nothing_is_loaded_before_the_first_release(self):
-        self.silver.commit(run(1), customer(1))
-        self.assertEqual(self.load(), 0)
-        self.assertEqual(self.silver.unloads, [])
 
-    def test_each_run_is_loaded_once(self):
-        self.silver.commit(run(1), customer(1), customer(2))
-        self.release()
-        self.assertEqual([self.load(), self.load()], [2, 0])
-        self.silver.commit(run(2), customer(2, 50))
-        self.release()
-        self.assertEqual(self.load(), 1)
-        self.assertEqual(self.gold.rows[2]["total_spent"], 50)
-        self.assertEqual(self.silver.unloads, [[run(1)], [run(2)]])
-
-    def test_missed_triggers_are_caught_up_from_the_ledger(self):
-        for index in range(1, 4):
-            self.silver.commit(run(index), customer(index))
-            self.release()
-        self.assertEqual(self.load(), 3)
-
-    def test_untested_silver_rows_are_not_loaded(self):
-        self.silver.commit(run(1), customer(1))
-        self.release()
-        self.silver.commit(run(2), customer(1, 999), customer(2))
-        self.assertEqual(self.load(), 1)
-        self.assertEqual(self.gold.rows, {1: customer(1)})
-        self.release()
-        self.assertEqual(self.load(), 2)
-
-    def test_failed_load_is_retried_in_full(self):
-        self.silver.commit(run(1), customer(1))
-        self.release()
-        self.gold.fail = True
-        with self.assertRaises(ConnectionError):
-            self.load()
-        self.gold.fail = False
-        self.assertEqual(self.load(), 1)
-
-    def test_customer_deleted_in_silver_is_removed_from_gold_and_can_return(self):
-        for index, change in enumerate((customer(1), {**customer(1), "deleted": True}, customer(1, 5)), start=1):
-            self.silver.commit(run(index), change)
-            self.release()
-            self.assertEqual(self.load(), 1)
-            self.assertEqual(1 in self.gold.rows, index != 2)
-
-    def test_backlog_is_loaded_in_bounded_chunks(self):
-        for index in range(1, 6):
-            self.silver.commit(run(index), customer(index))
-        self.release()
-        with patch("pipeline.silver_consumer.RUNS_PER_LOAD", 2):
-            self.assertEqual(self.load(), 5)
-        self.assertEqual([len(run_ids) for run_ids in self.silver.unloads], [2, 2, 1])
-
-    def test_rows_changed_by_a_cleared_silver_run_are_loaded(self):
-        for attempt, spent in ((1, 10), (2, 20)):
-            self.silver.commit(silver_run_id("dag-run", attempt), customer(1, spent))
-            self.release()
-            self.assertEqual(self.load(), 1)
-        self.assertEqual(self.gold.rows[1]["total_spent"], 20)
+@pytest.fixture
+def lake():
+    lake = Lakehouse()
+    with (
+        patch("pipeline.aws_backend.aws_client", side_effect=lambda _: nullcontext(lake.s3)),
+        patch("pipeline.aws_backend.read_query", side_effect=lake.silver.read_query),
+        patch("pipeline.aws_backend.run_query", side_effect=lake.silver.run_query),
+        patch("pipeline.silver_consumer.applied_run_ids", side_effect=lake.gold.applied),
+        patch("pipeline.silver_consumer.publish_snapshot", side_effect=lake.gold.publish),
+    ):
+        yield lake
 
 
-class GoldTests(unittest.TestCase):
-    def setUp(self):
-        self.config = read_tenant_config(AWS_CONFIG)
-        self.item = self.config.objects[0]
-        self.cursor = Mock()
-        self.cursor.fetchone.return_value = (None,)
-        connection = SimpleNamespace(transaction=lambda: nullcontext(), cursor=lambda: nullcontext(self.cursor))
-        for active in (
-            patch("pipeline.gold.psycopg.connect", return_value=nullcontext(connection)),
-            patch("pipeline.gold.resolve_secret", return_value="fixture"),
-        ):
-            active.start()
-            self.addCleanup(active.stop)
+def test_nothing_is_loaded_before_the_first_release(lake):
+    lake.silver.commit(run(1), customer(1))
+    assert lake.load() == 0
+    assert lake.silver.unloads == []
 
-    def publish(self, rows, *, authoritative=False, sequence="2"):
-        self.cursor.execute.reset_mock()
-        return publish_snapshot(
-            self.config,
-            self.item,
-            [rows] if rows else [],
-            authoritative=authoritative,
-            delivery=GoldDelivery({run(1): 1}, sequence),
-        )
 
-    def executed(self, filename):
-        sql = read_gold_sql(self.config, self.item, filename)
-        return sql in [call.args[0] for call in self.cursor.execute.call_args_list]
+def test_each_run_is_loaded_once(lake):
+    lake.silver.commit(run(1), customer(1), customer(2))
+    lake.release()
+    assert [lake.load(), lake.load()] == [2, 0]
+    lake.silver.commit(run(2), customer(2, 50))
+    lake.release()
+    assert lake.load() == 1
+    assert lake.gold.rows[2]["total_spent"] == 50
+    assert lake.silver.unloads == [[run(1)], [run(2)]]
 
-    def test_only_a_verified_complete_snapshot_deletes_rows(self):
-        sql = self.config.queries.gold
-        self.assertEqual(self.publish([customer(1)]), 1)
-        self.assertFalse(self.executed(sql.delete_stale))
-        with self.assertRaises(ValueError):
-            self.publish([], authoritative=True)
-        self.assertFalse(self.executed(sql.merge_stage))
-        self.publish([customer(1)], authoritative=True)
-        self.assertTrue(self.executed(sql.delete_stale))
 
-    def test_deleted_rows_are_removed_instead_of_staged(self):
-        self.cursor.executemany.reset_mock()
-        self.assertEqual(self.publish([{**customer(1), "deleted": True}]), 1)
-        delete = read_gold_sql(self.config, self.item, self.config.queries.gold.delete_rows)
-        self.cursor.execute.assert_any_call(delete, ("aws_demo", [1]))
-        self.assertEqual(self.cursor.executemany.call_args_list[0].args[1], [])
+def test_missed_triggers_are_caught_up_from_the_ledger(lake):
+    for index in range(1, 4):
+        lake.silver.commit(run(index), customer(index))
+        lake.release()
+    assert lake.load() == 3
 
-    def test_older_release_never_overwrites_a_newer_one(self):
-        self.cursor.fetchone.return_value = ("3",)
-        self.assertEqual(self.publish([customer(1)], sequence="2"), 0)
-        self.assertFalse(self.executed(self.config.queries.gold.merge_stage))
-        self.assertEqual(self.publish([customer(1)], sequence="3"), 1)
 
-    def test_every_object_has_an_isolated_gold_destination(self):
-        config = read_tenant_config(TENANTS / "demo" / "config.json")
-        first, second = config.objects
-        self.assertNotEqual(first.gold_table, second.gold_table)
-        self.assertNotEqual(first.gold_ledger, second.gold_ledger)
-        template = config.queries.gold.merge_stage
-        self.assertIn('"gold"."customer_summary"', read_gold_sql(config, first, template))
-        self.assertIn('"gold"."customer_profiles"', read_gold_sql(config, second, template))
+def test_untested_silver_rows_are_not_loaded(lake):
+    lake.silver.commit(run(1), customer(1))
+    lake.release()
+    lake.silver.commit(run(2), customer(1, 999), customer(2))
+    assert lake.load() == 1
+    assert lake.gold.rows == {1: customer(1)}
+    lake.release()
+    assert lake.load() == 2
 
-    def test_query_rendering_quotes_identifiers_and_values(self):
-        sql = render_query(
-            "SELECT * FROM {table} FOR VERSION AS OF {version} WHERE id IN ({ids}) AND x = {value}",
-            identifiers={"table": "lake_t.silver_customers"},
-            literals={"version": 12, "ids": ["a", "b"], "value": "it's"},
-        )
-        self.assertEqual(
-            sql,
-            """SELECT * FROM "lake_t"."silver_customers" FOR VERSION AS OF 12 WHERE id IN ('a', 'b') AND x = 'it''s'""",
-        )
-        with self.assertRaises(ValueError):
-            render_query("SELECT {unknown}", literals={"value": "x"})
+
+def test_failed_load_is_retried_in_full(lake):
+    lake.silver.commit(run(1), customer(1))
+    lake.release()
+    lake.gold.fail = True
+    with pytest.raises(ConnectionError):
+        lake.load()
+    lake.gold.fail = False
+    assert lake.load() == 1
+
+
+def test_customer_deleted_in_silver_is_removed_from_gold_and_can_return(lake):
+    for index, change in enumerate((customer(1), {**customer(1), "deleted": True}, customer(1, 5)), start=1):
+        lake.silver.commit(run(index), change)
+        lake.release()
+        assert lake.load() == 1
+        assert (1 in lake.gold.rows) == (index != 2)
+
+
+def test_backlog_is_loaded_in_bounded_chunks(lake):
+    for index in range(1, 6):
+        lake.silver.commit(run(index), customer(index))
+    lake.release()
+    with patch("pipeline.silver_consumer.RUNS_PER_LOAD", 2):
+        assert lake.load() == 5
+    assert [len(run_ids) for run_ids in lake.silver.unloads] == [2, 2, 1]
+
+
+def test_rows_changed_by_a_cleared_silver_run_are_loaded(lake):
+    for attempt, spent in ((1, 10), (2, 20)):
+        lake.silver.commit(silver_run_id("dag-run", attempt), customer(1, spent))
+        lake.release()
+        assert lake.load() == 1
+    assert lake.gold.rows[1]["total_spent"] == 20

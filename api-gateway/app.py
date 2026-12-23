@@ -5,18 +5,20 @@ import os
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
-from adapters import ADAPTERS, fetch_rows
+from adapters import ADAPTERS, IntegrationConfig, fetch_rows
 from constants import PAGE_LIMIT_MAX
 from pagination import filter_rows, query_int, query_value
 from snapshot_store import SnapshotExpired, SnapshotStore
 
+Scope = dict[str, str | int | None]
 
-def load_integrations(root):
+
+def load_integrations(root: Path) -> dict[str, IntegrationConfig]:
     providers = json.loads((root / "providers.json").read_text(encoding="utf-8"))
-    integrations = {}
+    integrations: dict[str, IntegrationConfig] = {}
     for path in sorted((root / "integrations").glob("*.json")):
         instance = json.loads(path.read_text(encoding="utf-8"))
         provider_name = instance.pop("provider")
@@ -44,7 +46,7 @@ class RowsQuery(NamedTuple):
     order_id: int | None
 
     @classmethod
-    def parse(cls, raw_query):
+    def parse(cls, raw_query: str) -> "RowsQuery":
         query = parse_qs(raw_query, keep_blank_values=True)
         selector = query_value(query, "api-source")
         if selector is None:
@@ -63,12 +65,14 @@ class RowsQuery(NamedTuple):
 
 
 class GatewayHandler(BaseHTTPRequestHandler):
-    def __init__(self, *args, integrations, snapshots, **kwargs):
+    def __init__(
+        self, *args: Any, integrations: dict[str, IntegrationConfig], snapshots: SnapshotStore, **kwargs: Any
+    ) -> None:
         self.integrations = integrations
         self.snapshots = snapshots
         super().__init__(*args, **kwargs)
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         request = urlsplit(self.path)
         if request.path == "/health":
             return self.send_json(200, {"status": "ok"})
@@ -82,9 +86,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return self.send_json(404, {"error": "Unknown api-source."})
         return self.serve_page(rows_query)
 
-    def serve_page(self, rows_query):
+    def serve_page(self, rows_query: RowsQuery) -> None:
         """First page: fetch from the provider and freeze a snapshot. Later pages: read the same snapshot."""
-        scope = {
+        scope: Scope = {
             "api-source": rows_query.selector,
             "customer_id": rows_query.customer_id,
             "order_id": rows_query.order_id,
@@ -101,13 +105,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return self.send_json(502, {"error": "Integration failed to return rows."})
         return self.send_json(200, page)
 
-    def create_snapshot(self, rows_query, scope):
+    def create_snapshot(self, rows_query: RowsQuery, scope: Scope) -> str:
         batch = fetch_rows(self.integrations[rows_query.selector])
         filtered = filter_rows(batch.rows, customer_id=rows_query.customer_id, order_id=rows_query.order_id)
         complete = batch.authoritative and rows_query.customer_id is None and rows_query.order_id is None
         return self.snapshots.create(filtered, scope, authoritative=complete)
 
-    def send_json(self, status, body):
+    def send_json(self, status: int, body: dict[str, Any]) -> None:
         payload = json.dumps(body).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")

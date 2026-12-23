@@ -1,12 +1,24 @@
 """Build and read normalized bronze rows through the tenant's dbt model."""
 
+from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pipeline import aws_backend
 from pipeline.dbt_runner import run_dbt, run_workspace
 
+if TYPE_CHECKING:
+    from pipeline.config import ObjectConfig, TenantConfig
 
-def materialize_bronze(raw_reference, config, item, partition_day, *, input_format="array"):
+
+def materialize_bronze(
+    raw_reference: str,
+    config: "TenantConfig",
+    item: "ObjectConfig",
+    partition_day: date,
+    *,
+    input_format: str = "array",
+) -> Path:
     state, run_dir, output = run_workspace("bronze", config, item, partition_day)
     bronze_state = state / "bronze"
     bronze_state.mkdir(exist_ok=True)
@@ -35,7 +47,7 @@ def materialize_bronze(raw_reference, config, item, partition_day, *, input_form
     return parquet
 
 
-def build_bronze(raw_reference, config, item, partition_day):
+def build_bronze(raw_reference: str, config: "TenantConfig", item: "ObjectConfig", partition_day: date) -> Path:
     parquet = materialize_bronze(raw_reference, config, item, partition_day)
     if config.aws is not None:
         aws_backend.upload_partition_file(

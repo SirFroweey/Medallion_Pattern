@@ -9,6 +9,7 @@ dependencies = [
     "duckdb==1.4.3",
     "psycopg[binary]==3.2.13",
     "pydantic>=2.11,<3",
+    "pydantic-settings>=2.6,<3",
 ]
 
 [dependency-groups]
@@ -39,7 +40,7 @@ package = false
 default-groups = ["dev", "dbt"]
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = [".", "api-gateway"]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 
@@ -78,17 +79,16 @@ known-first-party = ["pipeline", "tools"]
 
 [tool.mypy]
 python_version = "3.12"
-files = ["pipeline", "tools"]
+files = ["pipeline", "api-gateway", "dags", "tools", "customer_pipeline.py"]
 plugins = ["pydantic.mypy"]
 ignore_missing_imports = true
 check_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true
 no_implicit_optional = true
-
-[[tool.mypy.overrides]]
-module = ["tools.*"]
+# Every function in application code is annotated. Tests are left out of mypy, as in the reference repo.
 disallow_untyped_defs = true
+disallow_incomplete_defs = true
 
 [tool.pydantic-mypy]
 init_forbid_extra = true

@@ -6,33 +6,42 @@ The dbt DAGs call ``publish_board`` after every build. ``python -m pipeline.char
 
 import argparse
 import json
-import os
+import logging
 import subprocess
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
+from pipeline.contracts import Layer
 from pipeline.lake_store import LakeStore, charts_prefix
+from pipeline.settings import tool_settings
+
+if TYPE_CHECKING:
+    # Only for annotations: lakehouse_dbt imports this module, and the download command needs no tenant models.
+    from pipeline.config import ObjectConfig, TenantConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDER_TIMEOUT_SECONDS = 120
 
+logger = logging.getLogger(__name__)
 
-def s3_client():
+
+def s3_client() -> closing[Any]:
     import boto3
 
     return closing(boto3.client("s3"))
 
 
-def board_key(tenant_id, object_id, layer):
+def board_key(tenant_id: str, object_id: str, layer: str) -> str:
     return f"{charts_prefix(tenant_id)}{object_id}_{layer}.html"
 
 
-def render_board(target_dir):
+def render_board(target_dir: Path) -> bytes:
     output = target_dir / "quality.html"
     subprocess.run(
         [
-            os.environ.get("DCT_EXECUTABLE", "dct"),
+            tool_settings().dct_executable,
             "render",
             str(target_dir / "quality.yml"),
             "--project-dir",
@@ -50,30 +59,32 @@ def render_board(target_dir):
     return output.read_bytes()
 
 
-def publish_board(config, item, layer, target_dir):
+def publish_board(config: "TenantConfig", item: "ObjectConfig", layer: Layer, target_dir: Path) -> str | None:
     """Replace the layer's board in S3. A chart problem is logged and never fails or masks the dbt build."""
     if not (target_dir / "quality.yml").is_file():
-        print("No dbt results to chart.")
+        logger.info("No dbt results to chart.")
         return None
     key = board_key(config.tenant_id, item.object_id, layer)
     try:
+        bucket = config.lakehouse_aws().bucket
         body = render_board(target_dir)
         with s3_client() as client:
-            LakeStore(client, config.aws.bucket).put(
+            LakeStore(client, bucket).put(
                 key,
                 body,
                 "text/html; charset=utf-8",
                 digest=sha256(body).hexdigest(),
                 immutable=False,
             )
-    except Exception as error:
-        print(f"Quality board was not published: {error!r}")
+    # Broad on purpose: the board is a best-effort side output and must never fail or mask the dbt build.
+    except Exception:
+        logger.warning("Quality board was not published.", exc_info=True)
         return None
-    print(f"Quality board: s3://{config.aws.bucket}/{key}")
+    logger.info("Quality board: s3://%s/%s", bucket, key)
     return key
 
 
-def download_boards(tenant_id, bucket, output):
+def download_boards(tenant_id: str, bucket: str, output: Path) -> list[Path]:
     """Copy the tenant's latest boards to ``output`` and return their paths."""
     prefix = charts_prefix(tenant_id)
     output.mkdir(parents=True, exist_ok=True)
@@ -86,7 +97,7 @@ def download_boards(tenant_id, bucket, output):
     return paths
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="Download a tenant's latest dbt quality boards from S3.")
     parser.add_argument("--tenant", required=True)
     parser.add_argument("--output", type=Path, help="Defaults to data/charts/<tenant>.")

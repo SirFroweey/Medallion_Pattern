@@ -3,13 +3,13 @@
 import json
 import re
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from pipeline.aws_backend import AwsConfig
+from pipeline.aws_backend import AssetPipelineConfig, AwsConfig
 from pipeline.constants import DEFAULT_TEMPLATE_TENANT, LEGACY_GOLD, TEMPLATE_SECTIONS, TENANT_ID_REGEX
-from pipeline.query_config import QueryConfig
+from pipeline.query_config import AthenaQueries, QueryConfig
 from pipeline.sources import Identifier, SecretName, SourceConfig
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +30,7 @@ class ArtifactConfig(BaseModel):
     summary: TenantId
 
     @model_validator(mode="after")
-    def validate_summary(self):
+    def validate_summary(self) -> Self:
         if self.summary not in self.silver_files:
             raise ValueError("The Silver summary must name a configured artifact.")
         if len(set(self.silver_files.values())) != len(self.silver_files):
@@ -63,7 +63,7 @@ class BronzeColumns(BaseModel):
     amount: Identifier | None = "amount"
 
     @model_validator(mode="after")
-    def check_distinct_names(self):
+    def check_distinct_names(self) -> Self:
         fields = [value for value in self.model_dump().values() if value is not None]
         if len(fields) != len(set(fields)):
             raise ValueError("Each bronze input column must have a distinct name.")
@@ -98,7 +98,7 @@ class TenantConfig(BaseModel):
     aws: AwsConfig | None = None
 
     @model_validator(mode="after")
-    def check_objects(self):
+    def check_objects(self) -> Self:
         if len({item.object_id for item in self.objects}) != len(self.objects):
             raise ValueError("Object IDs must be unique within a tenant.")
         if sum(item.dbt_state_scope == "tenant" for item in self.objects) > 1:
@@ -109,7 +109,7 @@ class TenantConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def check_lakehouse(self):
+    def check_lakehouse(self) -> Self:
         if not self.uses_lakehouse:
             return self
         if self.queries.athena is None:
@@ -121,20 +121,40 @@ class TenantConfig(BaseModel):
         return self
 
     @property
-    def uses_lakehouse(self):
+    def uses_lakehouse(self) -> bool:
         """True when this tenant runs the S3/Athena DAGs instead of the local all-in-one DAG."""
         return self.aws is not None and self.aws.assetPipeline is not None
 
-    def object_config(self, object_id):
+    def object_config(self, object_id: str) -> ObjectConfig:
         return next(item for item in self.objects if item.object_id == object_id)
 
+    # Only lakehouse tenants reach the AWS code paths, and validation guarantees they have these settings.
+    # The accessors turn a broken guarantee into a clear error instead of an AttributeError on None.
+    def lakehouse_aws(self) -> AwsConfig:
+        if self.aws is None:
+            raise RuntimeError(f"Tenant {self.tenant_id} has no aws settings.")
+        return self.aws
+
+    def lakehouse_pipeline(self) -> AssetPipelineConfig:
+        """Schedules, batch size and query timeout for the lakehouse DAGs."""
+        pipeline = self.lakehouse_aws().assetPipeline
+        if pipeline is None:
+            raise RuntimeError(f"Tenant {self.tenant_id} has no aws.assetPipeline settings.")
+        return pipeline
+
+    def athena_queries(self) -> AthenaQueries:
+        """The Athena SQL files the lakehouse consumers need."""
+        if self.queries.athena is None:
+            raise RuntimeError(f"Tenant {self.tenant_id} has no queries.athena settings.")
+        return self.queries.athena
+
     @property
-    def dag_id(self):
+    def dag_id(self) -> str:
         if self.dag_suffix:
             return f"{self.tenant_id}_{self.dag_suffix}"
         return f"customer_orders_{self.tenant_id}"
 
-    def dbt_project_dir(self):
+    def dbt_project_dir(self) -> Path:
         tenant_dir = TENANTS / self.tenant_id
         if (tenant_dir / "dbt_project.yml").is_file():
             return tenant_dir
@@ -144,7 +164,7 @@ class TenantConfig(BaseModel):
                 return template_dir
         raise FileNotFoundError(f"No dbt_project.yml for tenant {self.tenant_id} or its SQL template.")
 
-    def read_sql(self, filename):
+    def read_sql(self, filename: str) -> str:
         own_sql = TENANTS / self.tenant_id / "sql" / filename
         if own_sql.is_file() or self.sql_template_tenant is None:
             return own_sql.read_text(encoding="utf-8")
@@ -154,13 +174,13 @@ class TenantConfig(BaseModel):
         return shared_sql.read_text(encoding="utf-8")
 
 
-def tenant_config_paths():
+def tenant_config_paths() -> dict[str, Path]:
     paths = {path.stem: path for path in TENANTS.glob("*.json")}
     paths.update({path.parent.name: path for path in TENANTS.glob("*/config.json")})
     return dict(sorted(paths.items()))
 
 
-def read_tenant_config(path):
+def read_tenant_config(path: Path) -> TenantConfig:
     """Load a tenant config, upgrading older layouts in place, then validate it."""
     raw = json.loads(path.read_text(encoding="utf-8"))
     legacy_layout = path.parent == TENANTS
@@ -174,7 +194,7 @@ def read_tenant_config(path):
     return TenantConfig.model_validate(raw)
 
 
-def _inherit_template_sections(raw, legacy_layout):
+def _inherit_template_sections(raw: dict[str, Any], legacy_layout: bool) -> None:
     """Configs without their own queries or artifacts take them from their SQL template tenant (demo by default)."""
     if legacy_layout or ("objects" not in raw and "queries" not in raw):
         raw.setdefault("sqlTemplateTenant", DEFAULT_TEMPLATE_TENANT)
@@ -188,7 +208,7 @@ def _inherit_template_sections(raw, legacy_layout):
     raw.update({key: defaults[key] for key in missing})
 
 
-def _upgrade_single_source(raw):
+def _upgrade_single_source(raw: dict[str, Any]) -> None:
     """Oldest layout: one PostgreSQL source named by sourceDbSecretName."""
     if "source" not in raw and "sourceDbSecretName" in raw:
         raw["source"] = {
@@ -199,7 +219,7 @@ def _upgrade_single_source(raw):
         }
 
 
-def _upgrade_single_object(raw):
+def _upgrade_single_object(raw: dict[str, Any]) -> None:
     """Layout before `objects`: one top-level source publishing the customer summary."""
     if "objects" not in raw and "source" in raw:
         raw["objects"] = [
@@ -207,7 +227,7 @@ def _upgrade_single_object(raw):
         ]
 
 
-def _upgrade_publish_gold(raw):
+def _upgrade_publish_gold(raw: dict[str, Any]) -> None:
     """`publishGold` became an explicit engine plus an explicit Gold destination."""
     engine = "python" if raw.get("metadata", {}).get("legacy") else "pandas"
     for item in raw.get("objects", []):

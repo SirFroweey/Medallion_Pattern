@@ -3,16 +3,18 @@
 import json
 import os
 import shutil
-import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
 import duckdb
+import pytest
 
-from pipeline.config import ROOT, read_tenant_config
+from pipeline import dbt_runner
+from pipeline.config import ROOT, TenantConfig, read_tenant_config
 from pipeline.dbt_runner import run_dbt, run_workspace
 from pipeline.lakehouse_dbt import LakehouseBatch, layer_variables
+
+pytestmark = pytest.mark.skipif(
+    not (os.environ.get("DBT_EXECUTABLE") or shutil.which("dbt")), reason="dbt executable required"
+)
 
 # Athena functions the models call, defined for DuckDB.
 ATHENA_FUNCTIONS = """
@@ -36,25 +38,12 @@ def row(customer_id, order_id=None, amount=None):
     }
 
 
-@unittest.skipUnless(os.environ.get("DBT_EXECUTABLE") or shutil.which("dbt"), "dbt executable required")
-class LakehouseModelTests(unittest.TestCase):
-    def setUp(self):
-        folder = TemporaryDirectory(prefix="pipeline-lakehouse-test-")
-        self.addCleanup(folder.cleanup)
-        root = Path(folder.name)
-        self.config = read_tenant_config(ROOT / "aws" / "tenants" / "aws_demo" / "config.json")
-        self.item = self.config.objects[0]
-        project = root / "project"
-        shutil.copytree(self.config.dbt_project_dir(), project)
-        settings = (project / "dbt_project.yml").read_text(encoding="utf-8")
-        settings = settings.replace("== 'duckdb'", "== 'disabled'").replace("== 'athena'", "== 'duckdb'")
-        (project / "dbt_project.yml").write_text(settings, encoding="utf-8")
-        for active in (
-            patch("pipeline.dbt_runner.DATA", root),
-            patch("pipeline.config.TenantConfig.dbt_project_dir", return_value=project),
-        ):
-            active.start()
-            self.addCleanup(active.stop)
+class Lakehouse:
+    """The aws_demo dbt project on a local DuckDB warehouse, built one extraction batch at a time."""
+
+    def __init__(self, root, config):
+        self.config = config
+        self.item = config.objects[0]
         self.warehouse = root / "dbt" / "aws_demo" / "warehouse.duckdb"
         self.warehouse.parent.mkdir(parents=True)
         with duckdb.connect(str(self.warehouse)) as connection:
@@ -72,12 +61,7 @@ class LakehouseModelTests(unittest.TestCase):
                 )
         state, run_dir, _ = run_workspace("lakehouse", self.config, self.item, batch.partition_day)
         variables = layer_variables(
-            self.config,
-            self.item,
-            "silver",
-            batch,
-            f"run-{self.builds}",
-            complete_snapshot=complete,
+            self.config, self.item, "silver", batch, f"run-{self.builds}", complete_snapshot=complete
         )
         run_dbt(self.config, state, run_dir, variables, ["--select", "tag:bronze", "tag:silver"])
 
@@ -91,23 +75,37 @@ class LakehouseModelTests(unittest.TestCase):
         )
         return {customer_id: rest for customer_id, *rest in rows}
 
-    def test_deletions_are_recorded_only_from_complete_snapshots(self):
-        self.build([row(1, 10, 50), row(1, 10, 50), row(1, 11, 20), row(2, 20, 30), row(3)], complete=True)
-        first = {1: [False, 70, "run-1"], 2: [False, 30, "run-1"], 3: [False, 0, "run-1"]}
-        self.assertEqual(self.customers(), first)
 
-        # A partial extract and an empty one say nothing about the rows they leave out.
-        self.build([row(3)], complete=False)
-        self.build([], complete=True)
-        self.assertEqual(self.customers(), first)
+@pytest.fixture
+def lakehouse(tmp_path, monkeypatch):
+    config = read_tenant_config(ROOT / "aws" / "tenants" / "aws_demo" / "config.json")
+    project = tmp_path / "project"
+    shutil.copytree(config.dbt_project_dir(), project)
+    settings = (project / "dbt_project.yml").read_text(encoding="utf-8")
+    settings = settings.replace("== 'duckdb'", "== 'disabled'").replace("== 'athena'", "== 'duckdb'")
+    (project / "dbt_project.yml").write_text(settings, encoding="utf-8")
+    monkeypatch.setattr(dbt_runner, "DATA", tmp_path)
+    monkeypatch.setattr(TenantConfig, "dbt_project_dir", lambda self: project)
+    return Lakehouse(tmp_path, config)
 
-        # Customer 2 and order 11 are gone. Customer 3 did not change, so it keeps its stamp.
-        self.build([row(1, 10, 50), row(3)], complete=True)
-        self.assertEqual(self.customers(), {1: [False, 50, "run-4"], 2: [True, 30, "run-4"], 3: [False, 0, "run-1"]})
-        orders = "SELECT order_id, _deleted FROM main_aws_demo.silver_orders ORDER BY 1"
-        self.assertEqual(self.query(orders), [(10, False), (11, True), (20, True)])
 
-        # Customer 2 comes back.
-        self.build([row(1, 10, 50), row(2, 20, 30), row(3)], complete=True)
-        self.assertEqual(self.customers()[2], [False, 30, "run-5"])
-        self.assertEqual(self.query(orders), [(10, False), (11, True), (20, False)])
+def test_deletions_are_recorded_only_from_complete_snapshots(lakehouse):
+    lakehouse.build([row(1, 10, 50), row(1, 10, 50), row(1, 11, 20), row(2, 20, 30), row(3)], complete=True)
+    first = {1: [False, 70, "run-1"], 2: [False, 30, "run-1"], 3: [False, 0, "run-1"]}
+    assert lakehouse.customers() == first
+
+    # A partial extract and an empty one say nothing about the rows they leave out.
+    lakehouse.build([row(3)], complete=False)
+    lakehouse.build([], complete=True)
+    assert lakehouse.customers() == first
+
+    # Customer 2 and order 11 are gone. Customer 3 did not change, so it keeps its stamp.
+    lakehouse.build([row(1, 10, 50), row(3)], complete=True)
+    assert lakehouse.customers() == {1: [False, 50, "run-4"], 2: [True, 30, "run-4"], 3: [False, 0, "run-1"]}
+    orders = "SELECT order_id, _deleted FROM main_aws_demo.silver_orders ORDER BY 1"
+    assert lakehouse.query(orders) == [(10, False), (11, True), (20, True)]
+
+    # Customer 2 comes back.
+    lakehouse.build([row(1, 10, 50), row(2, 20, 30), row(3)], complete=True)
+    assert lakehouse.customers()[2] == [False, 30, "run-5"]
+    assert lakehouse.query(orders) == [(10, False), (11, True), (20, False)]

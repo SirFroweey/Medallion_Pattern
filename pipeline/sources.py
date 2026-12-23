@@ -5,18 +5,18 @@ import os
 import sqlite3
 from collections.abc import Callable, Generator
 from contextlib import closing
-from dataclasses import dataclass
 from pathlib import Path
 from string import Formatter
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, Self
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
 import psycopg
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation, ValidationError, model_validator
 
 from pipeline.constants import GATEWAY_TIMEOUT_SECONDS
 from pipeline.contracts import BigInt
+from pipeline.query_config import ExtractQueries
 
 SecretName = Annotated[str, Field(pattern=r"^[A-Z_][A-Z0-9_]*$")]
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
@@ -37,7 +37,7 @@ class SourceOptions(BaseModel):
     snapshotMode: Literal["upsert", "full"] = "upsert"
 
     @model_validator(mode="after")
-    def validate_snapshot_scope(self):
+    def validate_snapshot_scope(self) -> Self:
         if self.snapshotMode == "full" and self.filters.model_dump(exclude_none=True):
             raise ValueError("Filtered extracts must use upsert mode.")
         return self
@@ -67,10 +67,24 @@ def resolve_secret(name: str) -> str:
     return value
 
 
-@dataclass(frozen=True)
-class SourceBatch:
-    rows: Generator[dict[str, Any]]
+class SourceBatch(BaseModel):
+    """Rows streamed from a source, and whether they may replace the Gold snapshot."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    # Not validated: the generator is consumed lazily, once, by whoever loads the rows.
+    rows: SkipValidation[Generator[dict[str, Any]]]
     authoritative: bool
+
+
+class KeyColumns(Protocol):
+    """The Bronze key column names a filtered extract needs (`pipeline.config.BronzeColumns` provides them)."""
+
+    @property
+    def customer_id(self) -> str: ...
+
+    @property
+    def order_id(self) -> str | None: ...
 
 
 class SourceAdapter(Protocol):
@@ -78,40 +92,43 @@ class SourceAdapter(Protocol):
         """Return source rows and whether they may replace the Gold snapshot."""
 
 
-def connect_sqlite(database: str):
+def connect_sqlite(database: str) -> sqlite3.Connection:
     uri = f"{Path(database).resolve().as_uri()}?mode=ro"
     return sqlite3.connect(uri, uri=True)
 
 
-def client_cursor(connection):
+def client_cursor(connection: Any) -> Any:
     return connection.cursor()
 
 
-def server_side_cursor(connection):
+def server_side_cursor(connection: Any) -> Any:
     """Keep the result set on the server so fetchmany pulls one page at a time."""
     return connection.cursor(name="pipeline_extract")
 
 
-@dataclass(frozen=True)
-class SqlDialect:
+class SqlDialect(BaseModel):
+    """How to open a read-only connection and a cursor for one database engine (DB-API, so `Any`)."""
+
+    model_config = ConfigDict(frozen=True)
+
     connect: Callable[[str], Any]
     open_cursor: Callable[[Any], Any]
 
 
 SQL_DIALECTS = {
-    "postgresql": SqlDialect(psycopg.connect, server_side_cursor),
-    "sqlite": SqlDialect(connect_sqlite, client_cursor),
+    "postgresql": SqlDialect(connect=psycopg.connect, open_cursor=server_side_cursor),
+    "sqlite": SqlDialect(connect=connect_sqlite, open_cursor=client_cursor),
 }
 
 
 class SqlSource:
-    def __init__(self, config: SqlSourceConfig, query: str, parameters=None):
+    def __init__(self, config: SqlSourceConfig, query: str, parameters: dict[str, Any] | None = None) -> None:
         self.config = config
         self.query = query
         self.parameters = parameters
 
     def read_batch(self) -> SourceBatch:
-        return SourceBatch(self.iter_rows(), self.config.snapshotMode == "full")
+        return SourceBatch(rows=self.iter_rows(), authoritative=self.config.snapshotMode == "full")
 
     def iter_rows(self) -> Generator[dict[str, Any]]:
         dialect = SQL_DIALECTS[self.config.dialect]
@@ -129,11 +146,11 @@ class SqlSource:
 
 
 class ApiSource:
-    def __init__(self, config: ApiSourceConfig):
+    def __init__(self, config: ApiSourceConfig) -> None:
         self.config = config
 
     def read_batch(self) -> SourceBatch:
-        return SourceBatch(self.iter_rows(), self.config.snapshotMode == "full")
+        return SourceBatch(rows=self.iter_rows(), authoritative=self.config.snapshotMode == "full")
 
     def iter_rows(self) -> Generator[dict[str, Any]]:
         """Read every page of one gateway snapshot. Later pages are pinned to the first page's snapshot."""
@@ -192,17 +209,19 @@ def _fetch_page(base_url: str, params: dict[str, Any]) -> GatewayPage:
         raise ValueError(f"The source gateway broke its page contract: {error}") from error
 
 
-def quote_identifier(path):
+def quote_identifier(path: str) -> str:
     return ".".join('"' + segment.replace('"', '""') + '"' for segment in path.split("."))
 
 
-def sql_literal(value):
+def sql_literal(value: object) -> str:
     if type(value) is int:
         return str(value)
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def render_query(query, *, identifiers=None, literals=None):
+def render_query(
+    query: str, *, identifiers: dict[str, str] | None = None, literals: dict[str, Any] | None = None
+) -> str:
     """Fill {placeholders} in tenant SQL: identifiers are quoted, literals (or lists of them) escaped."""
     identifiers, literals = identifiers or {}, literals or {}
     if not identifiers and not literals:
@@ -218,7 +237,7 @@ def render_query(query, *, identifiers=None, literals=None):
     return "".join(result)
 
 
-def _render_placeholder(field, identifiers, literals):
+def _render_placeholder(field: str, identifiers: dict[str, str], literals: dict[str, Any]) -> str:
     if field in identifiers:
         return quote_identifier(identifiers[field])
     if field not in literals:
@@ -230,11 +249,16 @@ def _render_placeholder(field, identifiers, literals):
     return ", ".join(sql_literal(item) for item in values)
 
 
-def render_extract_query(query, identifiers):
+def render_extract_query(query: str, identifiers: dict[str, str]) -> str:
     return render_query(query, identifiers=identifiers)
 
 
-def build_source(config: SourceConfig, read_sql, bronze_columns, queries) -> SourceAdapter:
+def build_source(
+    config: SourceConfig,
+    read_sql: Callable[[str], str],
+    bronze_columns: KeyColumns,
+    queries: ExtractQueries,
+) -> SourceAdapter:
     if isinstance(config, SqlSourceConfig):
         query = render_extract_query(read_sql(config.queryFile), config.identifiers)
         if not config.filters.model_dump(exclude_none=True):

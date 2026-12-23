@@ -90,7 +90,7 @@ On Windows, install make with `winget install ezwinports.make` and run it from G
 | Tool | Configuration | What it enforces |
 | --- | --- | --- |
 | ruff | `pyproject.toml` | Lint (E, W, F, I, N, UP, B, C4, SIM, RET, PTH) and formatting |
-| mypy | `pyproject.toml` | Types, with the Pydantic plugin |
+| mypy | `pyproject.toml` | Every function in application code annotated (`disallow_untyped_defs`), with the Pydantic plugin |
 | pytest and coverage | `pyproject.toml` | The test suite and a coverage floor that only ratchets up |
 | pre-commit | `.pre-commit-config.yaml` | File hygiene, private keys, gitleaks secret scan, ruff, mypy, quality gate |
 | [Quality gate](tools/quality_gate/README.md) | `quality-gate.json` | LOW/MEDIUM/HIGH change complexity with guardrails; single responsibility, DRY, constants, Pydantic models and coupling rules; PII guardrails for Claude Code and commits |
@@ -102,7 +102,10 @@ The test suite runs without PostgreSQL or AWS services. Under `uv run`, the dbt 
 ### Code conventions
 
 - Put user-facing strings in a `messages.py` module, other constants in a `constants.py` module, and tunables in config files.
-- Write data models, configuration and boundary payloads as Pydantic models.
+- Write data models, configuration and boundary payloads as Pydantic models. Read environment settings through `pipeline/settings.py` (pydantic-settings). The API gateway is the exception: its image is standard library only, so it uses `NamedTuple`.
+- Annotate every function's parameters and return type in application code.
+- Write tests as plain pytest functions with `assert`, `parametrize` and fixtures.
+- Report progress with `logging` in library code; `print` is for command-line output.
 - Keep infrastructure (databases, AWS, Airflow) out of the domain modules.
 
 The quality gate checks every change against these conventions; see its [rules](tools/quality_gate/README.md).

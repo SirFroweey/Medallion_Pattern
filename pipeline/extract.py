@@ -1,16 +1,25 @@
 """Acquire source rows and preserve a local or S3 Raw snapshot."""
 
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import TypedDict
 
 from pipeline import aws_backend
-from pipeline.config import DATA
+from pipeline.config import DATA, ObjectConfig, TenantConfig
 from pipeline.serialization import write_json_array
 from pipeline.sources import build_source
 
 
-def extract(config, item, partition_day):
+class RawSnapshot(TypedDict):
+    """Where the Raw rows were kept, and whether they are a complete copy of the source."""
+
+    reference: str
+    authoritative: bool
+
+
+def extract(config: TenantConfig, item: ObjectConfig, partition_day: date) -> RawSnapshot:
     source = build_source(item.source, config.read_sql, item.bronze_columns, config.queries.extract)
     batch = source.read_batch()
     raw = DATA / "raw" / config.tenant_id / item.object_id / partition_day.isoformat() / "source_rows.json"

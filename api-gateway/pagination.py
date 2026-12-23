@@ -1,21 +1,32 @@
 """Parse and apply filters shared by gateway integrations."""
 
+from collections.abc import Iterable, Iterator
+from typing import Any, overload
 
-def query_value(query, name, default=None):
+Query = dict[str, list[str]]
+
+
+def query_value(query: Query, name: str) -> str | None:
     values = query.get(name)
     if values is None:
-        return default
+        return None
     if len(values) != 1 or not values[0]:
         raise ValueError(f"Supply exactly one value for {name}.")
     return values[0]
 
 
-def query_int(query, name, default=None):
-    value = query_value(query, name, default)
-    return None if value is None else int(value)
+@overload
+def query_int(query: Query, name: str, default: int) -> int: ...
+@overload
+def query_int(query: Query, name: str, default: None = None) -> int | None: ...
+def query_int(query: Query, name: str, default: int | None = None) -> int | None:
+    value = query_value(query, name)
+    return default if value is None else int(value)
 
 
-def filter_rows(rows, *, customer_id, order_id):
+def filter_rows(
+    rows: Iterable[dict[str, Any]], *, customer_id: int | None, order_id: int | None
+) -> Iterator[dict[str, Any]]:
     return (
         row
         for row in rows

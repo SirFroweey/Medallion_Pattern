@@ -2,16 +2,17 @@
 
 from datetime import UTC, date, datetime
 from hashlib import sha256
-from typing import Annotated, Literal
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from pipeline.charts import publish_board
+from pipeline.config import ObjectConfig, TenantConfig
+from pipeline.contracts import Layer
 from pipeline.dbt_runner import run_dbt, run_workspace
 from pipeline.raw_extract import landed_complete
 
 BatchId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
-Layer = Literal["bronze", "silver"]
 DBT_TARGET = "aws"
 
 
@@ -24,26 +25,35 @@ class LakehouseBatch(BaseModel):
     partition_day: date
 
 
-def silver_run_id(dag_run_id, try_number):
+def silver_run_id(dag_run_id: str, try_number: int) -> str:
     """Stamp each attempt separately, so rows a cleared run changes are not mistaken for already loaded ones."""
     return sha256(f"{dag_run_id}|{try_number}".encode()).hexdigest()[:32]
 
 
-def layer_selection(layer: Layer):
+def layer_selection(layer: Layer) -> list[str]:
     # Cautious selection runs only the layer's own tests, never a later layer's test that reads it.
     return ["--select", f"tag:{layer}", "--indirect-selection", "cautious"]
 
 
-def athena_environment(config):
+def athena_environment(config: TenantConfig) -> dict[str, str]:
+    aws = config.lakehouse_aws()
     return {
-        "CUSTOMER_ATHENA_DATABASE": config.aws.athenaDatabase,
-        "CUSTOMER_ATHENA_WORKGROUP": config.aws.athenaWorkgroup,
-        "CUSTOMER_LAKE_BUCKET": config.aws.bucket,
+        "CUSTOMER_ATHENA_DATABASE": aws.athenaDatabase,
+        "CUSTOMER_ATHENA_WORKGROUP": aws.athenaWorkgroup,
+        "CUSTOMER_LAKE_BUCKET": aws.bucket,
     }
 
 
-def layer_variables(config, item, layer: Layer, batch: LakehouseBatch, silver_run_id, *, complete_snapshot=False):
-    variables = {
+def layer_variables(
+    config: TenantConfig,
+    item: ObjectConfig,
+    layer: Layer,
+    batch: LakehouseBatch,
+    silver_run_id: str | None,
+    *,
+    complete_snapshot: bool = False,
+) -> dict[str, Any]:
+    variables: dict[str, Any] = {
         "tenant_id": config.tenant_id,
         "object_id": item.object_id,
         "batch_id": batch.batch_id,
@@ -60,7 +70,9 @@ def layer_variables(config, item, layer: Layer, batch: LakehouseBatch, silver_ru
     return variables
 
 
-def build_layer(config, item, layer: Layer, batch: LakehouseBatch, silver_run_id=None):
+def build_layer(
+    config: TenantConfig, item: ObjectConfig, layer: Layer, batch: LakehouseBatch, silver_run_id: str | None = None
+) -> None:
     """Build and test one entity's batch in one layer. A failed dbt test fails the Airflow task."""
     if layer == "silver" and silver_run_id is None:
         raise ValueError("A Silver build needs the run ID the consumer uses to find its rows.")

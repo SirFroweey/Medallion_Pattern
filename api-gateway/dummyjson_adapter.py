@@ -1,17 +1,29 @@
 """Map DummyJSON users and carts to the gateway's customer-order contract."""
 
 from collections import defaultdict
+from collections.abc import Callable
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, Protocol
 from urllib.parse import urlencode
 
 from constants import DUMMYJSON_PAGE_SIZE
 
+Row = dict[str, Any]
 
-def read_pages(base_url, resource, fields, read_json, *, parse_float=float):
+
+class JsonReader(Protocol):
+    """Fetches a URL and decodes its JSON body (adapters.read_json in production)."""
+
+    def __call__(self, url: str, *, parse_float: Callable[[str], Any] = ...) -> Any: ...
+
+
+def read_pages(
+    base_url: str, resource: str, fields: str, read_json: JsonReader, *, parse_float: Callable[[str], Any] = float
+) -> list[Row]:
     """Offset pagination until `total`, rejecting pages that shift underneath us."""
-    rows = []
-    identifiers = set()
-    expected_total = None
+    rows: list[Row] = []
+    identifiers: set[Any] = set()
+    expected_total: int | None = None
     while True:
         query = urlencode({"limit": DUMMYJSON_PAGE_SIZE, "skip": len(rows), "select": fields})
         payload = read_json(f"{base_url}/{resource}?{query}", parse_float=parse_float)
@@ -28,7 +40,7 @@ def read_pages(base_url, resource, fields, read_json, *, parse_float=float):
             raise ValueError(f"DummyJSON {resource} returned an inconsistent total.")
 
 
-def _new_ids(batch, seen, total_unchanged, resource):
+def _new_ids(batch: list[Row], seen: set[Any], total_unchanged: bool, resource: str) -> set[Any]:
     """IDs on this page; every one must be unique and unseen, and the total must not have moved."""
     ids = {row["id"] for row in batch}
     if not total_unchanged or len(ids) != len(batch) or seen & ids:
@@ -36,20 +48,20 @@ def _new_ids(batch, seen, total_unchanged, resource):
     return ids
 
 
-def fetch_customer_orders(base_url, read_json):
+def fetch_customer_orders(base_url: str, read_json: JsonReader) -> list[Row]:
     base_url = base_url.rstrip("/")
     users = read_pages(base_url, "users", "id,firstName,lastName,email,address", read_json)
     carts = read_pages(base_url, "carts", "id,userId,discountedTotal", read_json, parse_float=Decimal)
 
     user_ids = {user["id"] for user in users}
-    orders_by_customer = defaultdict(list)
+    orders_by_customer: defaultdict[Any, list[Row]] = defaultdict(list)
     for cart in carts:
         if cart["userId"] not in user_ids:
             raise ValueError("A cart references a user outside the fetched snapshot.")
         cents = (Decimal(cart["discountedTotal"]) * 100).to_integral_value(rounding=ROUND_HALF_UP)
         orders_by_customer[cart["userId"]].append({"order_id": cart["id"], "amount": int(cents)})
 
-    rows = []
+    rows: list[Row] = []
     for user in users:
         address = user["address"]
         customer = {
