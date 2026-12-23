@@ -2,7 +2,6 @@
 
 import json
 import tempfile
-import unittest
 from pathlib import Path
 
 import pytest
@@ -165,121 +164,97 @@ def test_marker_only_applies_when_asked():
     assert pii.scan(line, SETTINGS.pii)
 
 
-# Not yet converted to plain pytest.
+# Protected paths
 
 
-class DataPathTests(unittest.TestCase):
-    def test_protected_paths(self):
-        rules = SETTINGS.pii
-        self.assertTrue(data_paths.is_blocked(".env", rules))
-        self.assertTrue(data_paths.is_blocked("data/raw/demo/rows.jsonl", rules))
-        self.assertFalse(data_paths.is_blocked(".env.example", rules))
-        self.assertEqual(data_paths.blocked_path_in_command("cat .env | head", rules), ".env")
-        self.assertIsNone(data_paths.blocked_path_in_command("cp .env.example /tmp/x", rules))
-        self.assertIsNone(data_paths.blocked_path_in_command("echo '*.parquet binary' >> attributes", rules))
-        self.assertEqual(
-            data_paths.data_query_in_command("docker compose exec postgres psql -c 'SELECT 1'", rules), "psql"
-        )
+def test_protected_paths():
+    rules = SETTINGS.pii
+    assert data_paths.is_blocked(".env", rules)
+    assert data_paths.is_blocked("data/raw/demo/rows.jsonl", rules)
+    assert not data_paths.is_blocked(".env.example", rules)
+    assert data_paths.blocked_path_in_command("cat .env | head", rules) == ".env"
+    assert data_paths.blocked_path_in_command("cp .env.example /tmp/x", rules) is None
+    assert data_paths.blocked_path_in_command("echo '*.parquet binary' >> attributes", rules) is None
+    assert data_paths.data_query_in_command("docker compose exec postgres psql -c 'SELECT 1'", rules) == "psql"
 
 
-class ClaudeHookTests(unittest.TestCase):
-    def run_hook(self, **payload):
-        response = claude_hook.handle(HookEvent(**payload), SETTINGS)
-        return json.loads(response.to_json()) if response else {}
-
-    def decision(self, **payload):
-        return self.run_hook(**payload).get("hookSpecificOutput", {}).get("permissionDecision")
-
-    def test_writing_pii_is_denied(self):
-        self.assertEqual(
-            self.decision(
-                hook_event_name="PreToolUse",
-                tool_name="Write",
-                tool_input={"file_path": "notes.md", "content": f"contact {EMAIL}"},
-            ),
-            "deny",
-        )
-
-    def test_reading_secrets_or_data_is_denied(self):
-        for tool, tool_input in (("Read", {"file_path": ".env"}), ("Bash", {"command": "cat data/raw/x.json"})):
-            with self.subTest(tool=tool):
-                self.assertEqual(
-                    self.decision(hook_event_name="PreToolUse", tool_name=tool, tool_input=tool_input), "deny"
-                )
-
-    def test_glob_that_expands_to_protected_files_is_denied(self):
-        with tempfile.TemporaryDirectory(dir=config.ROOT) as folder:
-            (Path(folder) / "export.csv").write_text("id\n1\n", encoding="utf-8")
-            command = "cat " + Path(folder).name + "/*" + ".csv"
-            self.assertIsNotNone(data_paths.blocked_path_in_command(command, SETTINGS.pii))
-
-    def test_reading_a_file_with_pii_is_denied(self):
-        with tempfile.TemporaryDirectory() as folder:
-            file = Path(folder) / "export.txt"
-            file.write_text(f"name,email\nJane,{EMAIL}\n", encoding="utf-8")
-            self.assertEqual(
-                self.decision(hook_event_name="PreToolUse", tool_name="Read", tool_input={"file_path": str(file)}),
-                "deny",
-            )
-
-    def test_data_store_queries_ask_first(self):
-        self.assertEqual(
-            self.decision(
-                hook_event_name="PreToolUse",
-                tool_name="Bash",
-                tool_input={"command": "psql -c 'SELECT * FROM gold.customer_summary'"},
-            ),
-            "ask",
-        )
-
-    def test_edit_guardrail_follows_severity(self):
-        with tempfile.TemporaryDirectory() as folder:
-            file = Path(folder) / "module.py"
-            file.write_text("def a():\n    return 1\n", encoding="utf-8")
-            high = {
-                "file_path": str(file),
-                "old_string": "    return 1\n",
-                "new_string": "    return 1\n\n\n" + _branchy("b", 16),
-            }
-            self.assertEqual(self.decision(hook_event_name="PreToolUse", tool_name="Edit", tool_input=high), "ask")
-            medium = {**high, "new_string": "    return 1\n\n\n" + _branchy("b", 10)}
-            response = self.run_hook(hook_event_name="PreToolUse", tool_name="Edit", tool_input=medium)
-            self.assertIn("MEDIUM", response["hookSpecificOutput"]["additionalContext"])
-            self.assertNotIn("permissionDecision", response["hookSpecificOutput"])
-
-    def test_clean_write_passes_silently(self):
-        self.assertEqual(
-            self.run_hook(
-                hook_event_name="PreToolUse",
-                tool_name="Write",
-                tool_input={"file_path": "pipeline/constants.py", "content": "LIMIT = 5\n"},
-            ),
-            {},
-        )
-
-    def test_prompt_with_pii_is_blocked(self):
-        self.assertEqual(
-            self.run_hook(hook_event_name="UserPromptSubmit", prompt=f"email {EMAIL}")["decision"], "block"
-        )
-
-    def test_pii_in_tool_output_is_flagged(self):
-        response = self.run_hook(
-            hook_event_name="PostToolUse", tool_name="Bash", tool_response={"stdout": f"Author: Jane <{EMAIL}>"}
-        )
-        self.assertIn("email", response["hookSpecificOutput"]["additionalContext"])
-        self.assertNotIn(EMAIL, json.dumps(response))
+def test_glob_that_expands_to_protected_files_is_denied():
+    # Inside the repo on purpose: globs are expanded from the repository root.
+    with tempfile.TemporaryDirectory(dir=config.ROOT) as folder:
+        (Path(folder) / "export.csv").write_text("id\n1\n", encoding="utf-8")
+        command = "cat " + Path(folder).name + "/*" + ".csv"
+        assert data_paths.blocked_path_in_command(command, SETTINGS.pii) is not None
 
 
-class ConfigTests(unittest.TestCase):
-    def test_repo_config_is_valid(self):
-        self.assertGreater(SETTINGS.report.max_findings, 0)
-
-    def test_unknown_keys_are_rejected(self):
-        raw = json.loads((config.ROOT / "quality-gate.json").read_text(encoding="utf-8"))
-        raw["complexity"]["functionComplexty"] = {"medium": 1, "high": 2}
-        with self.assertRaises(ValidationError):
-            type(SETTINGS).model_validate(raw)
+# Claude hook replies
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_writing_pii_is_denied():
+    tool_input = {"file_path": "notes.md", "content": f"contact {EMAIL}"}
+    assert _decision(hook_event_name="PreToolUse", tool_name="Write", tool_input=tool_input) == "deny"
+
+
+@pytest.mark.parametrize(
+    ("tool", "tool_input"),
+    [("Read", {"file_path": ".env"}), ("Bash", {"command": "cat data/raw/x.json"})],
+    ids=["read-env", "cat-data"],
+)
+def test_reading_secrets_or_data_is_denied(tool, tool_input):
+    assert _decision(hook_event_name="PreToolUse", tool_name=tool, tool_input=tool_input) == "deny"
+
+
+def test_reading_a_file_with_pii_is_denied(tmp_path):
+    file = tmp_path / "export.txt"
+    file.write_text(f"name,email\nJane,{EMAIL}\n", encoding="utf-8")
+    assert _decision(hook_event_name="PreToolUse", tool_name="Read", tool_input={"file_path": str(file)}) == "deny"
+
+
+def test_data_store_queries_ask_first():
+    tool_input = {"command": "psql -c 'SELECT * FROM gold.customer_summary'"}
+    assert _decision(hook_event_name="PreToolUse", tool_name="Bash", tool_input=tool_input) == "ask"
+
+
+def test_edit_guardrail_follows_severity(tmp_path):
+    file = tmp_path / "module.py"
+    file.write_text("def a():\n    return 1\n", encoding="utf-8")
+    high = {
+        "file_path": str(file),
+        "old_string": "    return 1\n",
+        "new_string": "    return 1\n\n\n" + _branchy("b", 16),
+    }
+    assert _decision(hook_event_name="PreToolUse", tool_name="Edit", tool_input=high) == "ask"
+    medium = {**high, "new_string": "    return 1\n\n\n" + _branchy("b", 10)}
+    output = _hook(hook_event_name="PreToolUse", tool_name="Edit", tool_input=medium)["hookSpecificOutput"]
+    assert "MEDIUM" in output["additionalContext"]
+    assert "permissionDecision" not in output
+
+
+def test_clean_write_passes_silently():
+    tool_input = {"file_path": "pipeline/constants.py", "content": "LIMIT = 5\n"}
+    assert _hook(hook_event_name="PreToolUse", tool_name="Write", tool_input=tool_input) == {}
+
+
+def test_prompt_with_pii_is_blocked():
+    assert _hook(hook_event_name="UserPromptSubmit", prompt=f"email {EMAIL}")["decision"] == "block"
+
+
+def test_pii_in_tool_output_is_flagged():
+    response = _hook(
+        hook_event_name="PostToolUse", tool_name="Bash", tool_response={"stdout": f"Author: Jane <{EMAIL}>"}
+    )
+    assert "email" in response["hookSpecificOutput"]["additionalContext"]
+    assert EMAIL not in json.dumps(response)
+
+
+# Config
+
+
+def test_repo_config_is_valid():
+    assert SETTINGS.report.max_findings > 0
+
+
+def test_unknown_keys_are_rejected():
+    raw = json.loads((config.ROOT / "quality-gate.json").read_text(encoding="utf-8"))
+    raw["complexity"]["functionComplexty"] = {"medium": 1, "high": 2}
+    with pytest.raises(ValidationError):
+        type(SETTINGS).model_validate(raw)
